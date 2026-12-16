@@ -13,5 +13,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --all -- --check
       - name: Test workspace
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
