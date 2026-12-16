@@ -607,12 +607,7 @@ mod tests {
         let stale_save = state.save(&stale_update, &stale_snapshot);
         assert!(stale_save.is_err());
         assert!(
-            state
-                .get(id, false)
-                .unwrap()
-                .unwrap()
-                .revoked_at
-                .is_some(),
+            state.get(id, false).unwrap().unwrap().revoked_at.is_some(),
             "a stale update must not clear a committed revocation"
         );
 
