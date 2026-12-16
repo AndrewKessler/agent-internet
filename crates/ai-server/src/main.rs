@@ -1,12 +1,14 @@
-use ai_core::registry::{RegistryEntry, Revocation, ServiceRecord, SignedRevocation, SignedServiceRecord};
 use ai_core::HealthResponse;
+use ai_core::registry::{
+    RegistryEntry, Revocation, ServiceRecord, SignedRevocation, SignedServiceRecord,
+};
 use axum::{
+    Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, post},
-    Json, Router,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -28,7 +30,8 @@ impl AppState {
     fn open(path: &FsPath) -> rusqlite::Result<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
             }
         }
         let db = Connection::open(path)?;
@@ -44,81 +47,133 @@ impl AppState {
              CREATE UNIQUE INDEX IF NOT EXISTS registry_active_name
                  ON registry(name) WHERE revoked_at IS NULL;",
         )?;
-        Ok(Self { db: Arc::new(Mutex::new(db)) })
+        Ok(Self {
+            db: Arc::new(Mutex::new(db)),
+        })
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, (StatusCode, Json<ErrorResponse>)> {
-        self.db.lock().map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned"))
+    fn lock(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Connection>, (StatusCode, Json<ErrorResponse>)> {
+        self.db
+            .lock()
+            .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned"))
     }
 
     fn insert(&self, entry: &RegistryEntry) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
         let payload = serde_json::to_string(entry).map_err(internal_error)?;
-        self.lock()?.execute(
-            "INSERT INTO registry (id, name, revoked_at, payload) VALUES (?1, ?2, NULL, ?3)",
-            params![entry.signed_record.record.id.to_string(), &entry.signed_record.record.name, payload],
-        ).map_err(|e| {
-            if matches!(e, rusqlite::Error::SqliteFailure(_, _)) {
-                error(StatusCode::CONFLICT, "record ID or active service name already exists")
-            } else { internal_error(e) }
-        })?;
+        self.lock()?
+            .execute(
+                "INSERT INTO registry (id, name, revoked_at, payload) VALUES (?1, ?2, NULL, ?3)",
+                params![
+                    entry.signed_record.record.id.to_string(),
+                    &entry.signed_record.record.name,
+                    payload
+                ],
+            )
+            .map_err(|e| {
+                if matches!(e, rusqlite::Error::SqliteFailure(_, _)) {
+                    error(
+                        StatusCode::CONFLICT,
+                        "record ID or active service name already exists",
+                    )
+                } else {
+                    internal_error(e)
+                }
+            })?;
         Ok(())
     }
 
-    fn get(&self, id: Uuid, active_only: bool) -> Result<Option<RegistryEntry>, (StatusCode, Json<ErrorResponse>)> {
+    fn get(
+        &self,
+        id: Uuid,
+        active_only: bool,
+    ) -> Result<Option<RegistryEntry>, (StatusCode, Json<ErrorResponse>)> {
         let db = self.lock()?;
         let sql = if active_only {
             "SELECT payload FROM registry WHERE id = ?1 AND revoked_at IS NULL"
         } else {
             "SELECT payload FROM registry WHERE id = ?1"
         };
-        let raw: Option<String> = db.query_row(sql, [id.to_string()], |row| row.get(0)).optional().map_err(internal_error)?;
-        raw.map(|s| serde_json::from_str(&s).map_err(internal_error)).transpose()
+        let raw: Option<String> = db
+            .query_row(sql, [id.to_string()], |row| row.get(0))
+            .optional()
+            .map_err(internal_error)?;
+        raw.map(|s| serde_json::from_str(&s).map_err(internal_error))
+            .transpose()
     }
 
-    fn by_name(&self, name: &str) -> Result<Option<RegistryEntry>, (StatusCode, Json<ErrorResponse>)> {
+    fn by_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<RegistryEntry>, (StatusCode, Json<ErrorResponse>)> {
         let db = self.lock()?;
-        let raw: Option<String> = db.query_row(
-            "SELECT payload FROM registry WHERE name = ?1 AND revoked_at IS NULL",
-            [name], |row| row.get(0)
-        ).optional().map_err(internal_error)?;
-        raw.map(|s| serde_json::from_str(&s).map_err(internal_error)).transpose()
+        let raw: Option<String> = db
+            .query_row(
+                "SELECT payload FROM registry WHERE name = ?1 AND revoked_at IS NULL",
+                [name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(internal_error)?;
+        raw.map(|s| serde_json::from_str(&s).map_err(internal_error))
+            .transpose()
     }
 
     fn active_entries(&self) -> Result<Vec<RegistryEntry>, (StatusCode, Json<ErrorResponse>)> {
         let db = self.lock()?;
-        let mut statement = db.prepare("SELECT payload FROM registry WHERE revoked_at IS NULL").map_err(internal_error)?;
-        let rows = statement.query_map([], |row| row.get::<_, String>(0)).map_err(internal_error)?;
+        let mut statement = db
+            .prepare("SELECT payload FROM registry WHERE revoked_at IS NULL")
+            .map_err(internal_error)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(internal_error)?;
         rows.map(|row| {
             let raw = row.map_err(internal_error)?;
             serde_json::from_str(&raw).map_err(internal_error)
-        }).collect()
+        })
+        .collect()
     }
 
     fn save(&self, entry: &RegistryEntry) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
         let payload = serde_json::to_string(entry).map_err(internal_error)?;
-        let changed = self.lock()?.execute(
-            "UPDATE registry SET name = ?2, revoked_at = ?3, payload = ?4 WHERE id = ?1",
-            params![
-                entry.signed_record.record.id.to_string(),
-                &entry.signed_record.record.name,
-                entry.revoked_at,
-                payload
-            ],
-        ).map_err(|e| {
-            if matches!(e, rusqlite::Error::SqliteFailure(_, _)) {
-                error(StatusCode::CONFLICT, "an active record already uses this name")
-            } else { internal_error(e) }
-        })?;
-        if changed == 0 { return Err(error(StatusCode::NOT_FOUND, "record not found")); }
+        let changed = self
+            .lock()?
+            .execute(
+                "UPDATE registry SET name = ?2, revoked_at = ?3, payload = ?4 WHERE id = ?1",
+                params![
+                    entry.signed_record.record.id.to_string(),
+                    &entry.signed_record.record.name,
+                    entry.revoked_at,
+                    payload
+                ],
+            )
+            .map_err(|e| {
+                if matches!(e, rusqlite::Error::SqliteFailure(_, _)) {
+                    error(
+                        StatusCode::CONFLICT,
+                        "an active record already uses this name",
+                    )
+                } else {
+                    internal_error(e)
+                }
+            })?;
+        if changed == 0 {
+            return Err(error(StatusCode::NOT_FOUND, "record not found"));
+        }
         Ok(())
     }
 }
 
 #[derive(Debug, Serialize)]
-struct ErrorResponse { error: String }
+struct ErrorResponse {
+    error: String,
+}
 
 #[derive(Debug, Deserialize)]
-struct ResolveQuery { name: String }
+struct ResolveQuery {
+    name: String,
+}
 
 #[derive(Debug, Deserialize)]
 struct DiscoverQuery {
@@ -128,7 +183,12 @@ struct DiscoverQuery {
 }
 
 fn error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<ErrorResponse>) {
-    (status, Json(ErrorResponse { error: message.into() }))
+    (
+        status,
+        Json(ErrorResponse {
+            error: message.into(),
+        }),
+    )
 }
 
 fn internal_error(cause: impl std::fmt::Display) -> (StatusCode, Json<ErrorResponse>) {
@@ -136,47 +196,87 @@ fn internal_error(cause: impl std::fmt::Display) -> (StatusCode, Json<ErrorRespo
 }
 
 fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }
 
 fn validate_record(record: &ServiceRecord) -> Result<(), String> {
-    if record.name.trim().is_empty() { return Err("name must not be empty".into()); }
-    if record.name.len() > 253 { return Err("name must be 253 characters or fewer".into()); }
+    if record.name.trim().is_empty() {
+        return Err("name must not be empty".into());
+    }
+    if record.name.len() > 253 {
+        return Err("name must be 253 characters or fewer".into());
+    }
     let endpoint = Url::parse(&record.endpoint).map_err(|_| "endpoint must be a valid URL")?;
     if !matches!(endpoint.scheme(), "https" | "http") || endpoint.host_str().is_none() {
         return Err("endpoint must be an http or https URL with a host".into());
     }
-    if record.capabilities.iter().any(|value| value.trim().is_empty()) {
+    if record
+        .capabilities
+        .iter()
+        .any(|value| value.trim().is_empty())
+    {
         return Err("capabilities must not contain empty values".into());
     }
-    if !record.constraints.is_object() { return Err("constraints must be a JSON object".into()); }
+    if !record.constraints.is_object() {
+        return Err("constraints must be a JSON object".into());
+    }
     Ok(())
 }
 
-async fn health() -> Json<HealthResponse> { Json(HealthResponse::new()) }
+async fn health() -> Json<HealthResponse> {
+    Json(HealthResponse::new())
+}
 
 async fn register(
     State(state): State<AppState>,
     Json(signed): Json<SignedServiceRecord>,
 ) -> Result<(StatusCode, Json<RegistryEntry>), (StatusCode, Json<ErrorResponse>)> {
-    signed.verify().map_err(|message| error(StatusCode::UNAUTHORIZED, message))?;
-    validate_record(&signed.record).map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?;
+    signed
+        .verify()
+        .map_err(|message| error(StatusCode::UNAUTHORIZED, message))?;
+    validate_record(&signed.record)
+        .map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?;
     let timestamp = now();
-    let entry = RegistryEntry { signed_record: signed, registered_at: timestamp, updated_at: timestamp, revoked_at: None };
+    let entry = RegistryEntry {
+        signed_record: signed,
+        registered_at: timestamp,
+        updated_at: timestamp,
+        revoked_at: None,
+    };
     state.insert(&entry)?;
     Ok((StatusCode::CREATED, Json(entry)))
 }
 
 async fn update(
-    State(state): State<AppState>, Path(id): Path<Uuid>, Json(signed): Json<SignedServiceRecord>,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(signed): Json<SignedServiceRecord>,
 ) -> Result<Json<RegistryEntry>, (StatusCode, Json<ErrorResponse>)> {
-    signed.verify().map_err(|message| error(StatusCode::UNAUTHORIZED, message))?;
-    validate_record(&signed.record).map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?;
-    if signed.record.id != id { return Err(error(StatusCode::BAD_REQUEST, "path ID must match record ID")); }
-    let mut entry = state.get(id, false)?.ok_or_else(|| error(StatusCode::NOT_FOUND, "record not found"))?;
-    if entry.revoked_at.is_some() { return Err(error(StatusCode::GONE, "record has been revoked")); }
+    signed
+        .verify()
+        .map_err(|message| error(StatusCode::UNAUTHORIZED, message))?;
+    validate_record(&signed.record)
+        .map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?;
+    if signed.record.id != id {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "path ID must match record ID",
+        ));
+    }
+    let mut entry = state
+        .get(id, false)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "record not found"))?;
+    if entry.revoked_at.is_some() {
+        return Err(error(StatusCode::GONE, "record has been revoked"));
+    }
     if entry.signed_record.record.public_key != signed.record.public_key {
-        return Err(error(StatusCode::FORBIDDEN, "record signing key cannot be changed"));
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "record signing key cannot be changed",
+        ));
     }
     entry.signed_record = signed;
     entry.updated_at = now();
@@ -185,13 +285,27 @@ async fn update(
 }
 
 async fn revoke(
-    State(state): State<AppState>, Path(id): Path<Uuid>, Json(signed): Json<SignedRevocation>,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(signed): Json<SignedRevocation>,
 ) -> Result<Json<RegistryEntry>, (StatusCode, Json<ErrorResponse>)> {
-    signed.verify().map_err(|message| error(StatusCode::UNAUTHORIZED, message))?;
-    if signed.revocation.id != id { return Err(error(StatusCode::BAD_REQUEST, "path ID must match revocation ID")); }
-    let mut entry = state.get(id, false)?.ok_or_else(|| error(StatusCode::NOT_FOUND, "record not found"))?;
+    signed
+        .verify()
+        .map_err(|message| error(StatusCode::UNAUTHORIZED, message))?;
+    if signed.revocation.id != id {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "path ID must match revocation ID",
+        ));
+    }
+    let mut entry = state
+        .get(id, false)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "record not found"))?;
     if entry.signed_record.record.public_key != signed.revocation.public_key {
-        return Err(error(StatusCode::FORBIDDEN, "revocation key does not own this record"));
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "revocation key does not own this record",
+        ));
     }
     if entry.revoked_at.is_none() {
         entry.revoked_at = Some(signed.revocation.revoked_at);
@@ -202,43 +316,71 @@ async fn revoke(
 }
 
 async fn resolve_by_id(
-    State(state): State<AppState>, Path(id): Path<Uuid>,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
 ) -> Result<Json<RegistryEntry>, (StatusCode, Json<ErrorResponse>)> {
-    state.get(id, true)?.map(Json).ok_or_else(|| error(StatusCode::NOT_FOUND, "active record not found"))
+    state
+        .get(id, true)?
+        .map(Json)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "active record not found"))
 }
 
 async fn resolve_by_name(
-    State(state): State<AppState>, Query(query): Query<ResolveQuery>,
+    State(state): State<AppState>,
+    Query(query): Query<ResolveQuery>,
 ) -> Result<Json<RegistryEntry>, (StatusCode, Json<ErrorResponse>)> {
-    state.by_name(&query.name)?.map(Json).ok_or_else(|| error(StatusCode::NOT_FOUND, "active record not found"))
+    state
+        .by_name(&query.name)?
+        .map(Json)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "active record not found"))
 }
 
 fn contains_constraints(actual: &Value, expected: &Value) -> bool {
     match (actual, expected) {
         (Value::Object(actual), Value::Object(expected)) => expected.iter().all(|(key, value)| {
-            actual.get(key).is_some_and(|actual_value| contains_constraints(actual_value, value))
+            actual
+                .get(key)
+                .is_some_and(|actual_value| contains_constraints(actual_value, value))
         }),
-        (Value::Array(actual), Value::Array(expected)) => expected.iter().all(|value| actual.contains(value)),
+        (Value::Array(actual), Value::Array(expected)) => {
+            expected.iter().all(|value| actual.contains(value))
+        }
         _ => actual == expected,
     }
 }
 
 async fn discover(
-    State(state): State<AppState>, Query(query): Query<DiscoverQuery>,
+    State(state): State<AppState>,
+    Query(query): Query<DiscoverQuery>,
 ) -> Result<Json<Vec<RegistryEntry>>, (StatusCode, Json<ErrorResponse>)> {
     let constraints = match query.constraints {
         Some(raw) => {
-            let value: Value = serde_json::from_str(&raw).map_err(|_| error(StatusCode::BAD_REQUEST, "constraints must be valid JSON"))?;
-            if !value.is_object() { return Err(error(StatusCode::BAD_REQUEST, "constraints must be a JSON object")); }
+            let value: Value = serde_json::from_str(&raw)
+                .map_err(|_| error(StatusCode::BAD_REQUEST, "constraints must be valid JSON"))?;
+            if !value.is_object() {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "constraints must be a JSON object",
+                ));
+            }
             Some(value)
         }
         None => None,
     };
-    let matches = state.active_entries()?.into_iter().filter(|entry| {
-        let record = &entry.signed_record.record;
-        query.capability.as_ref().is_none_or(|cap| record.capabilities.contains(cap))
-            && constraints.as_ref().is_none_or(|expected| contains_constraints(&record.constraints, expected))
-    }).collect();
+    let matches = state
+        .active_entries()?
+        .into_iter()
+        .filter(|entry| {
+            let record = &entry.signed_record.record;
+            query
+                .capability
+                .as_ref()
+                .is_none_or(|cap| record.capabilities.contains(cap))
+                && constraints
+                    .as_ref()
+                    .is_none_or(|expected| contains_constraints(&record.constraints, expected))
+        })
+        .collect();
     Ok(Json(matches))
 }
 
@@ -255,42 +397,80 @@ fn app(state: AppState) -> Router {
 
 #[tokio::main]
 async fn main() {
-    let database_path = env::var("DATABASE_PATH").unwrap_or_else(|_| "data/agent-internet.sqlite3".into());
-    let state = AppState::open(FsPath::new(&database_path)).expect("Failed to open registry database");
+    let database_path =
+        env::var("DATABASE_PATH").unwrap_or_else(|_| "data/agent-internet.sqlite3".into());
+    let state =
+        AppState::open(FsPath::new(&database_path)).expect("Failed to open registry database");
     let application = app(state);
-    let port = env::var("PORT").ok().and_then(|value| value.parse::<u16>().ok()).unwrap_or(3000);
+    let port = env::var("PORT")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap_or(3000);
     let address = SocketAddr::from(([0, 0, 0, 0], port));
-    let listener = tokio::net::TcpListener::bind(address).await.expect("Failed to bind HTTP listener");
+    let listener = tokio::net::TcpListener::bind(address)
+        .await
+        .expect("Failed to bind HTTP listener");
     println!("Agent Internet server listening on http://{address}");
-    axum::serve(listener, application).await.expect("Server failed");
+    axum::serve(listener, application)
+        .await
+        .expect("Server failed");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{body::{to_bytes, Body}, http::Request};
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
     use ed25519_dalek::{Signer, SigningKey};
     use tower::ServiceExt;
 
-    fn signed_record(key: &SigningKey, id: Uuid, name: &str, endpoint: &str) -> SignedServiceRecord {
+    fn signed_record(
+        key: &SigningKey,
+        id: Uuid,
+        name: &str,
+        endpoint: &str,
+    ) -> SignedServiceRecord {
         let record = ServiceRecord {
-            id, name: name.into(), endpoint: endpoint.into(),
+            id,
+            name: name.into(),
+            endpoint: endpoint.into(),
             capabilities: vec!["weather".into(), "forecast".into()],
             constraints: serde_json::json!({"region":"global","formats":["json","xml"]}),
             public_key: hex::encode(key.verifying_key().to_bytes()),
         };
         let signature = key.sign(&serde_jcs::to_vec(&record).unwrap());
-        SignedServiceRecord { record, signature: hex::encode(signature.to_bytes()) }
+        SignedServiceRecord {
+            record,
+            signature: hex::encode(signature.to_bytes()),
+        }
     }
 
-    async fn send(router: Router, method: &str, uri: String, body: Option<Value>) -> (StatusCode, Value) {
+    async fn send(
+        router: Router,
+        method: &str,
+        uri: String,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let mut builder = Request::builder().method(method).uri(uri);
-        if body.is_some() { builder = builder.header("content-type", "application/json"); }
-        let request = builder.body(body.map(|v| Body::from(v.to_string())).unwrap_or_else(Body::empty)).unwrap();
+        if body.is_some() {
+            builder = builder.header("content-type", "application/json");
+        }
+        let request = builder
+            .body(
+                body.map(|v| Body::from(v.to_string()))
+                    .unwrap_or_else(Body::empty),
+            )
+            .unwrap();
         let response = router.oneshot(request).await.unwrap();
         let status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let value = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
         (status, value)
     }
 
@@ -304,37 +484,91 @@ mod tests {
         let id = Uuid::new_v4();
         let signed = signed_record(&key, id, "weather.lookup", "https://example.test/mcp");
 
-        let (status, _) = send(router.clone(), "POST", "/v1/registry".into(), Some(serde_json::to_value(&signed).unwrap())).await;
+        let (status, _) = send(
+            router.clone(),
+            "POST",
+            "/v1/registry".into(),
+            Some(serde_json::to_value(&signed).unwrap()),
+        )
+        .await;
         assert_eq!(status, StatusCode::CREATED);
 
-        let (status, _) = send(router.clone(), "POST", "/v1/registry".into(), Some(serde_json::to_value(&signed).unwrap())).await;
+        let (status, _) = send(
+            router.clone(),
+            "POST",
+            "/v1/registry".into(),
+            Some(serde_json::to_value(&signed).unwrap()),
+        )
+        .await;
         assert_eq!(status, StatusCode::CONFLICT);
 
         // Re-open the same database to prove the record survives a process restart.
         drop(router);
         let router = app(AppState::open(&path).unwrap());
 
-        let (status, resolved) = send(router.clone(), "GET", format!("/v1/resolve?name=weather.lookup"), None).await;
+        let (status, resolved) = send(
+            router.clone(),
+            "GET",
+            format!("/v1/resolve?name=weather.lookup"),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(resolved["signed_record"]["record"]["id"], id.to_string());
 
-        let (status, discovered) = send(router.clone(), "GET", "/v1/discover?capability=weather&constraints=%7B%22region%22%3A%22global%22%7D".into(), None).await;
+        let (status, discovered) = send(
+            router.clone(),
+            "GET",
+            "/v1/discover?capability=weather&constraints=%7B%22region%22%3A%22global%22%7D".into(),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(discovered.as_array().unwrap().len(), 1);
 
-        let updated = signed_record(&key, id, "weather.lookup", "https://updated.example.test/mcp");
-        let (status, _) = send(router.clone(), "PUT", format!("/v1/registry/{id}"), Some(serde_json::to_value(&updated).unwrap())).await;
+        let updated = signed_record(
+            &key,
+            id,
+            "weather.lookup",
+            "https://updated.example.test/mcp",
+        );
+        let (status, _) = send(
+            router.clone(),
+            "PUT",
+            format!("/v1/registry/{id}"),
+            Some(serde_json::to_value(&updated).unwrap()),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
 
         let mut tampered = updated.clone();
         tampered.record.endpoint = "https://attacker.example.test/mcp".into();
-        let (status, _) = send(router.clone(), "PUT", format!("/v1/registry/{id}"), Some(serde_json::to_value(&tampered).unwrap())).await;
+        let (status, _) = send(
+            router.clone(),
+            "PUT",
+            format!("/v1/registry/{id}"),
+            Some(serde_json::to_value(&tampered).unwrap()),
+        )
+        .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-        let revocation = Revocation { id, public_key: hex::encode(key.verifying_key().to_bytes()), revoked_at: now() };
+        let revocation = Revocation {
+            id,
+            public_key: hex::encode(key.verifying_key().to_bytes()),
+            revoked_at: now(),
+        };
         let revocation_signature = key.sign(&serde_jcs::to_vec(&revocation).unwrap());
-        let signed_revocation = SignedRevocation { revocation, signature: hex::encode(revocation_signature.to_bytes()) };
-        let (status, revoked) = send(router.clone(), "POST", format!("/v1/registry/{id}/revoke"), Some(serde_json::to_value(&signed_revocation).unwrap())).await;
+        let signed_revocation = SignedRevocation {
+            revocation,
+            signature: hex::encode(revocation_signature.to_bytes()),
+        };
+        let (status, revoked) = send(
+            router.clone(),
+            "POST",
+            format!("/v1/registry/{id}/revoke"),
+            Some(serde_json::to_value(&signed_revocation).unwrap()),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert!(revoked["revoked_at"].is_number());
 
