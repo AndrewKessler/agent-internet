@@ -1,3 +1,5 @@
+pub mod registry;
+
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
