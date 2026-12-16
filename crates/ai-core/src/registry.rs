@@ -21,7 +21,7 @@ fn empty_object() -> Value {
     Value::Object(Default::default())
 }
 
-/// A service record and its Ed25519 signature over the JSON serialization of `record`.
+/// A service record and its Ed25519 signature over RFC 8785 canonical JSON.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedServiceRecord {
     pub record: ServiceRecord,
@@ -36,8 +36,8 @@ impl SignedServiceRecord {
         let key = VerifyingKey::from_bytes(&public_key)
             .map_err(|_| "invalid Ed25519 public key".to_string())?;
         let signature = Signature::from_bytes(&signature);
-        let message = serde_json::to_vec(&self.record)
-            .map_err(|error| format!("could not serialize record: {error}"))?;
+        let message = serde_jcs::to_vec(&self.record)
+            .map_err(|error| format!("could not canonicalize record: {error}"))?;
         key.verify(&message, &signature)
             .map_err(|_| "record signature verification failed".to_string())
     }
@@ -64,8 +64,8 @@ impl SignedRevocation {
         let key = VerifyingKey::from_bytes(&public_key)
             .map_err(|_| "invalid Ed25519 public key".to_string())?;
         let signature = Signature::from_bytes(&signature);
-        let message = serde_json::to_vec(&self.revocation)
-            .map_err(|error| format!("could not serialize revocation: {error}"))?;
+        let message = serde_jcs::to_vec(&self.revocation)
+            .map_err(|error| format!("could not canonicalize revocation: {error}"))?;
         key.verify(&message, &signature)
             .map_err(|_| "revocation signature verification failed".to_string())
     }
@@ -102,7 +102,7 @@ mod tests {
             constraints: empty_object(),
             public_key: hex::encode(signing_key.verifying_key().to_bytes()),
         };
-        let signature = signing_key.sign(&serde_json::to_vec(&record).unwrap());
+        let signature = signing_key.sign(&serde_jcs::to_vec(&record).unwrap());
         let signed = SignedServiceRecord {
             record,
             signature: hex::encode(signature.to_bytes()),
@@ -122,7 +122,7 @@ mod tests {
             constraints: empty_object(),
             public_key: hex::encode(signing_key.verifying_key().to_bytes()),
         };
-        let signature = signing_key.sign(&serde_json::to_vec(&record).unwrap());
+        let signature = signing_key.sign(&serde_jcs::to_vec(&record).unwrap());
         record.endpoint = "https://attacker.test/mcp".into();
 
         let signed = SignedServiceRecord {
