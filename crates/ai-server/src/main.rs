@@ -131,8 +131,8 @@ fn error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<Er
     (status, Json(ErrorResponse { error: message.into() }))
 }
 
-fn internal_error(error: impl std::fmt::Display) -> (StatusCode, Json<ErrorResponse>) {
-    error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+fn internal_error(cause: impl std::fmt::Display) -> (StatusCode, Json<ErrorResponse>) {
+    error(StatusCode::INTERNAL_SERVER_ERROR, cause.to_string())
 }
 
 fn now() -> i64 {
