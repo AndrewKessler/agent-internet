@@ -72,7 +72,7 @@ impl AppState {
                 ],
             )
             .map_err(|e| {
-                if matches!(e, rusqlite::Error::SqliteFailure(_, _)) {
+                if is_constraint_violation(&e) {
                     error(
                         StatusCode::CONFLICT,
                         "record ID or active service name already exists",
@@ -135,21 +135,33 @@ impl AppState {
         .collect()
     }
 
-    fn save(&self, entry: &RegistryEntry) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
+    /// Save only if the stored row still matches the version originally read.
+    ///
+    /// This compare-and-swap prevents a stale update from overwriting a
+    /// concurrent revocation or another update.
+    fn save(
+        &self,
+        entry: &RegistryEntry,
+        expected: &RegistryEntry,
+    ) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
         let payload = serde_json::to_string(entry).map_err(internal_error)?;
+        let expected_payload = serde_json::to_string(expected).map_err(internal_error)?;
         let changed = self
             .lock()?
             .execute(
-                "UPDATE registry SET name = ?2, revoked_at = ?3, payload = ?4 WHERE id = ?1",
+                "UPDATE registry
+                 SET name = ?2, revoked_at = ?3, payload = ?4
+                 WHERE id = ?1 AND payload = ?5 AND revoked_at IS NULL",
                 params![
                     entry.signed_record.record.id.to_string(),
                     &entry.signed_record.record.name,
                     entry.revoked_at,
-                    payload
+                    payload,
+                    expected_payload
                 ],
             )
             .map_err(|e| {
-                if matches!(e, rusqlite::Error::SqliteFailure(_, _)) {
+                if is_constraint_violation(&e) {
                     error(
                         StatusCode::CONFLICT,
                         "an active record already uses this name",
@@ -159,7 +171,10 @@ impl AppState {
                 }
             })?;
         if changed == 0 {
-            return Err(error(StatusCode::NOT_FOUND, "record not found"));
+            return Err(error(
+                StatusCode::CONFLICT,
+                "record changed concurrently or has been revoked; retry the request",
+            ));
         }
         Ok(())
     }
@@ -180,6 +195,14 @@ struct DiscoverQuery {
     capability: Option<String>,
     /// A JSON object whose key/value pairs must be present in record.constraints.
     constraints: Option<String>,
+}
+
+fn is_constraint_violation(cause: &rusqlite::Error) -> bool {
+    matches!(
+        cause,
+        rusqlite::Error::SqliteFailure(code, _)
+            if code.code == rusqlite::ErrorCode::ConstraintViolation
+    )
 }
 
 fn error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<ErrorResponse>) {
@@ -272,6 +295,7 @@ async fn update(
     if entry.revoked_at.is_some() {
         return Err(error(StatusCode::GONE, "record has been revoked"));
     }
+    let expected = entry.clone();
     if entry.signed_record.record.public_key != signed.record.public_key {
         return Err(error(
             StatusCode::FORBIDDEN,
@@ -280,7 +304,7 @@ async fn update(
     }
     entry.signed_record = signed;
     entry.updated_at = now();
-    state.save(&entry)?;
+    state.save(&entry, &expected)?;
     Ok(Json(entry))
 }
 
@@ -301,6 +325,7 @@ async fn revoke(
     let mut entry = state
         .get(id, false)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "record not found"))?;
+    let expected = entry.clone();
     if entry.signed_record.record.public_key != signed.revocation.public_key {
         return Err(error(
             StatusCode::FORBIDDEN,
@@ -310,7 +335,7 @@ async fn revoke(
     if entry.revoked_at.is_none() {
         entry.revoked_at = Some(signed.revocation.revoked_at);
         entry.updated_at = now();
-        state.save(&entry)?;
+        state.save(&entry, &expected)?;
     }
     Ok(Json(entry))
 }
@@ -479,7 +504,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("registry.sqlite3");
         let state = AppState::open(&path).unwrap();
-        let router = app(state);
+        let router = app(state.clone());
         let key = SigningKey::from_bytes(&[11u8; 32]);
         let id = Uuid::new_v4();
         let signed = signed_record(&key, id, "weather.lookup", "https://example.test/mcp");
@@ -504,7 +529,8 @@ mod tests {
 
         // Re-open the same database to prove the record survives a process restart.
         drop(router);
-        let router = app(AppState::open(&path).unwrap());
+        let state = AppState::open(&path).unwrap();
+        let router = app(state.clone());
 
         let (status, resolved) = send(
             router.clone(),
@@ -552,6 +578,10 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
+        // Keep a pre-revocation snapshot to simulate a request that read the
+        // record before a concurrent revocation committed.
+        let stale_snapshot = state.get(id, false).unwrap().unwrap();
+
         let revocation = Revocation {
             id,
             public_key: hex::encode(key.verifying_key().to_bytes()),
@@ -571,6 +601,20 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert!(revoked["revoked_at"].is_number());
+
+        let mut stale_update = stale_snapshot.clone();
+        stale_update.updated_at = now();
+        let stale_save = state.save(&stale_update, &stale_snapshot);
+        assert!(stale_save.is_err());
+        assert!(
+            state
+                .get(id, false)
+                .unwrap()
+                .unwrap()
+                .revoked_at
+                .is_some(),
+            "a stale update must not clear a committed revocation"
+        );
 
         let (status, _) = send(router, "GET", format!("/v1/registry/{id}"), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
