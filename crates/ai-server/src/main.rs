@@ -55,7 +55,7 @@ impl AppState {
         let payload = serde_json::to_string(entry).map_err(internal_error)?;
         self.lock()?.execute(
             "INSERT INTO registry (id, name, revoked_at, payload) VALUES (?1, ?2, NULL, ?3)",
-            params![entry.signed_record.record.id.to_string(), entry.signed_record.record.name, payload],
+            params![entry.signed_record.record.id.to_string(), &entry.signed_record.record.name, payload],
         ).map_err(|e| {
             if matches!(e, rusqlite::Error::SqliteFailure(_, _)) {
                 error(StatusCode::CONFLICT, "record ID or active service name already exists")
@@ -100,7 +100,7 @@ impl AppState {
             "UPDATE registry SET name = ?2, revoked_at = ?3, payload = ?4 WHERE id = ?1",
             params![
                 entry.signed_record.record.id.to_string(),
-                entry.signed_record.record.name,
+                &entry.signed_record.record.name,
                 entry.revoked_at,
                 payload
             ],
