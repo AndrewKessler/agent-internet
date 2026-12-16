@@ -4,15 +4,16 @@ Agent Internet is a discovery and routing layer for autonomous agents and MCP se
 
 ## Current milestone: M1 registry foundation
 
-The initial registry API provides:
+The registry API provides:
 
 - Signed service registration and updates.
 - Owner-authorized revocation.
 - Resolution by record ID or service name.
 - Capability and constraint-based discovery.
 - Ed25519 signatures over RFC 8785 canonical JSON.
+- SQLite-backed durable storage.
 
-The current implementation uses an in-memory registry. Records are lost when the process restarts; durable storage is a required next step before deployment.
+Registry records are stored in SQLite. The default database path is `data/agent-internet.sqlite3`; set `DATABASE_PATH` to use another location. SQLite creates the database and required schema automatically.
 
 ## Run locally
 
@@ -21,6 +22,23 @@ cargo run -p ai-server
 ```
 
 The server listens on `0.0.0.0:3000` by default. Set `PORT` to override the port.
+
+For example, to use a database at a specific Windows path:
+
+```powershell
+$env:DATABASE_PATH = "C:\Projects\agent-internet\data\agent-internet.sqlite3"
+cargo run -p ai-server
+```
+
+## Tests
+
+Run the workspace tests:
+
+```powershell
+cargo test --workspace
+```
+
+The server's API lifecycle test uses a temporary SQLite database and verifies registration, duplicate-name rejection, persistence after reopening the database, resolution, capability/constraint discovery, update, rejection of a tampered signature, and revocation.
 
 ## Health check
 
