@@ -74,7 +74,7 @@ Body:
 
 `PUT /v1/registry/{id}`
 
-Accepts a newly signed record. The record ID and original public key must remain unchanged.
+Accepts a newly signed record. The record ID and original public key must remain unchanged. If another update or revocation changes the record after this request reads it, the stale write is rejected with `409 Conflict`; retry using the latest record state.
 
 ### Revoke
 
@@ -94,6 +94,10 @@ Revoked records are not returned.
 `GET /v1/discover?capability=weather`
 
 Optional `constraints` is a URL-encoded JSON object. Discovery matches the requested capability and recursively matches the supplied constraint keys and values against each record's constraints.
+
+## Deployment status
+
+M1 is a development foundation, not yet hardened for direct public-internet exposure. The server currently listens on all interfaces over plain HTTP. For any remote deployment, place it behind a TLS-terminating reverse proxy, restrict direct access to the application port with a firewall, and protect and back up the SQLite database and its WAL files. Rate limiting, discovery pagination, operational metrics, and broader production hardening remain future work.
 
 ## Scope boundaries
 
