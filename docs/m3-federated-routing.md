@@ -81,7 +81,7 @@ The first protocol slice is implemented in `ai-core`:
 - `RouteTable` retains multiple candidates, enforces monotonically increasing sequence numbers per route/origin, rejects stale updates and withdrawals, prevents a withdrawn route from being resurrected by an older announcement, and excludes expired routes from candidates.
 - Focused unit tests cover valid signatures, tampering, wrong signing keys, TTL validation, multiple candidates, stale messages, withdrawal, and expiry.
 
-This is an in-memory protocol model only. It does not yet implement peer authentication/session management, network exchange, propagation envelopes/path-loop protection, database persistence, API endpoints, or local policy ranking.
+This is an in-memory protocol model only. A signed forwarding-envelope model with chained hop signatures and loop checks is also implemented, but it is not yet connected to authenticated peer sessions or network exchange. Persistent peer/route storage, API endpoints, enforceable import/export policy, and local policy ranking remain unimplemented.
 
 ## Membership and bounded routing-state design
 
