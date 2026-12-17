@@ -37,7 +37,10 @@ impl SignedRouteAnnouncement {
         let bytes = serde_jcs::to_vec(&announcement)
             .map_err(|error| format!("could not canonicalize route announcement: {error}"))?;
         let signature = key.sign(&bytes);
-        Ok(Self { announcement, signature: hex::encode(signature.to_bytes()) })
+        Ok(Self {
+            announcement,
+            signature: hex::encode(signature.to_bytes()),
+        })
     }
 
     pub fn verify(&self) -> Result<(), String> {
@@ -109,7 +112,10 @@ impl SignedRouteWithdrawal {
         let bytes = serde_jcs::to_vec(&withdrawal)
             .map_err(|error| format!("could not canonicalize route withdrawal: {error}"))?;
         let signature = key.sign(&bytes);
-        Ok(Self { withdrawal, signature: hex::encode(signature.to_bytes()) })
+        Ok(Self {
+            withdrawal,
+            signature: hex::encode(signature.to_bytes()),
+        })
     }
 
     pub fn verify(&self) -> Result<(), String> {
@@ -156,7 +162,9 @@ fn decode_signature(value: &str) -> Result<Signature, String> {
 
 fn decode_hex<const N: usize>(value: &str, label: &str) -> Result<[u8; N], String> {
     let bytes = hex::decode(value).map_err(|_| format!("{label} must be hexadecimal"))?;
-    bytes.try_into().map_err(|_| format!("{label} must be exactly {} bytes", N))
+    bytes
+        .try_into()
+        .map_err(|_| format!("{label} must be exactly {} bytes", N))
 }
 
 fn verify_origin_key(origin_public_key: &str, key: &SigningKey) -> Result<(), String> {
@@ -211,7 +219,12 @@ mod tests {
         let mut route = announcement(&key, now);
         route.expires_at = now + MAX_ROUTE_TTL_SECS + 1;
         let signed = SignedRouteAnnouncement::sign(route, &key).unwrap();
-        assert!(signed.validate_at(now).unwrap_err().contains("maximum allowed TTL"));
+        assert!(
+            signed
+                .validate_at(now)
+                .unwrap_err()
+                .contains("maximum allowed TTL")
+        );
     }
 
     #[test]
