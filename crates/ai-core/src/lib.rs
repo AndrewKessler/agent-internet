@@ -1,6 +1,6 @@
 pub mod registry;
-pub mod routing;
 pub mod route_table;
+pub mod routing;
 
 use serde::Serialize;
 
