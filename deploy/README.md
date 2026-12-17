@@ -11,7 +11,7 @@ This guide deploys the Agent Internet registry to the existing Contabo Ubuntu 24
 - Service account: `agent-internet` (no interactive login)
 - Backups: `/var/backups/agent-internet`, daily, 14-day local retention
 
-The existing ACP relay hostname `relay.arclabs.co.za` is not changed. Do not expose TCP 3001 publicly.
+The existing ACP relay hostname `relay.arclabs.co.za` and MCP hostname `mcp.arclabs.co.za` are separate services. Do not expose TCP 3001 publicly.
 
 ## 1. DNS
 
@@ -46,26 +46,45 @@ sudo certbot certificates
 sudo ss -tulpn
 ```
 
-The ACP relay already uses Nginx on this VPS. Keep its `relay.arclabs.co.za` site intact. If any command reports an unexpected state, stop and review it before continuing.
+Keep the existing ACP relay and MCP Nginx sites intact. If any command reports an unexpected state, stop and review it before continuing.
 
 ## 3. Install build tools and compile
 
+Install the build dependencies:
+
 ```bash
 sudo apt update
-sudo apt install -y build-essential pkg-config sqlite3
-sudo git clone --branch feature/m2-vps-deployment --depth 1 https://github.com/AndrewKessler/agent-internet.git /opt/agent-internet-src
-sudo chown -R acpadmin:acpadmin /opt/agent-internet-src
-cd /opt/agent-internet-src
-cargo build --release --locked -p ai-server
+sudo apt install -y build-essential pkg-config libsqlite3-dev sqlite3
+```
+
+Prepare the source directory and clone the deployment branch as the deployment user:
+
+```bash
+sudo mkdir -p /opt/agent-internet
+sudo chown acpadmin:acpadmin /opt/agent-internet
+cd /opt/agent-internet
+git clone --branch feature/m2-vps-deployment https://github.com/AndrewKessler/agent-internet.git .
+```
+
+Verify, test and build the checked-out source:
+
+```bash
+git status
+git log -1 --oneline
+cargo fmt --all -- --check
+cargo test --workspace --locked
+cargo build --release --workspace --locked
 sudo install -o root -g root -m 0755 target/release/ai-server /usr/local/bin/agent-internet
 ```
 
-The build uses the committed Cargo.lock and the bundled SQLite library.
+The build uses the committed `Cargo.lock`. Run the tests before installing a new binary.
 
 ## 4. Create the service account and data directory
 
+Create a system account without populating the database directory with shell skeleton files:
+
 ```bash
-id agent-internet >/dev/null 2>&1 || sudo useradd --system --home-dir /var/lib/agent-internet --create-home --shell /usr/sbin/nologin agent-internet
+id agent-internet >/dev/null 2>&1 || sudo useradd --system --home-dir /var/lib/agent-internet --no-create-home --shell /usr/sbin/nologin agent-internet
 sudo install -d -o agent-internet -g agent-internet -m 0750 /var/lib/agent-internet
 sudo install -d -o root -g root -m 0755 /etc/agent-internet
 ```
@@ -92,7 +111,7 @@ sudo systemctl status agent-internet --no-pager
 curl --fail http://127.0.0.1:3001/health
 ```
 
-The health check must succeed before configuring Nginx.
+The local health check must succeed before configuring Nginx.
 
 ## 5. Configure Nginx
 
@@ -126,16 +145,21 @@ After DNS resolves correctly:
 
 ```bash
 sudo certbot --nginx -d registry.arclabs.co.za
+```
+
+Certbot configures HTTPS for this hostname. Verify the public health endpoint:
+
+```bash
+curl --fail https://registry.arclabs.co.za/health
+```
+
+Test certificate renewal with:
+
+```bash
 sudo certbot renew --dry-run
 ```
 
-Certbot should configure HTTPS and HTTP-to-HTTPS redirection for this hostname. Do not overwrite or remove the existing ACP relay Nginx site.
-
-From Windows PowerShell, verify the public health endpoint:
-
-```powershell
-Invoke-RestMethod https://registry.arclabs.co.za/health
-```
+A dry-run exercises all certificates managed by Certbot on the host. A transient failure for another hostname should be investigated separately; it does not by itself invalidate the registry certificate. Do not overwrite or remove the existing ACP relay or MCP Nginx sites.
 
 ## 7. Configure daily SQLite backups
 
@@ -152,7 +176,14 @@ sudo ls -lh /var/backups/agent-internet
 sudo systemctl list-timers agent-internet-backup.timer --no-pager
 ```
 
-Backups are root-readable only and retained locally for 14 days. This is not an off-host disaster-recovery copy; configure a separate encrypted off-host copy before relying on the VPS for important production records.
+Verify the newest backup:
+
+```bash
+BACKUP=$(sudo find /var/backups/agent-internet -maxdepth 1 -type f -name 'registry-*.sqlite3' | sort | tail -n 1)
+sudo sqlite3 "$BACKUP" "PRAGMA integrity_check;"
+```
+
+The integrity check should return `ok`. Backups are root-readable only and retained locally for 14 days. This is not an off-host disaster-recovery copy; configure a separate encrypted off-host copy before relying on the VPS for important production records.
 
 ## 8. Operational checks
 
@@ -162,6 +193,8 @@ sudo journalctl -u agent-internet -n 50 --no-pager
 sudo nginx -t
 sudo ufw status verbose
 sudo ss -tulpn | grep -E ':(80|443|3001)\b'
+curl --fail https://registry.arclabs.co.za/health
+sudo systemctl list-timers agent-internet-backup.timer --no-pager
 ```
 
 Expected listener arrangement:
@@ -170,7 +203,7 @@ Expected listener arrangement:
 - Agent Internet: `127.0.0.1:3001`.
 - No public listener on TCP 3001.
 
-## Public registration model
+## 9. Public registration model
 
 The current API deliberately allows clients to register their own signed records without an operator account. The signing key controls later updates and revocation, but registration itself is permissionless. Nginx applies a basic per-client request rate limit; this is not a complete anti-abuse or Sybil-resistance system.
 
@@ -181,31 +214,47 @@ Treat this deployment as a controlled beta until registration quotas, abuse moni
 When deploying a later approved commit, fetch and build the intended branch, then replace the binary and restart:
 
 ```bash
-cd /opt/agent-internet-src
+cd /opt/agent-internet
 git fetch origin
 git checkout feature/m2-vps-deployment
 git pull --ff-only
-cargo build --release --locked -p ai-server
+cargo fmt --all -- --check
+cargo test --workspace --locked
+cargo build --release --workspace --locked
+sudo cp -a /usr/local/bin/agent-internet /usr/local/bin/agent-internet.previous
 sudo install -o root -g root -m 0755 target/release/ai-server /usr/local/bin/agent-internet
 sudo systemctl restart agent-internet
 sudo systemctl status agent-internet --no-pager
+curl --fail https://registry.arclabs.co.za/health
 ```
 
-Do not run an update from an unreviewed branch or commit.
+Do not run an update from an unreviewed branch or commit. Preserve the previous binary before replacing it.
 
-## Rollback
-
-Keep the previous binary before replacing it, for example:
-
-```bash
-sudo cp -a /usr/local/bin/agent-internet /usr/local/bin/agent-internet.previous
-```
+## 11. Rollback
 
 To roll back the executable:
 
 ```bash
 sudo install -o root -g root -m 0755 /usr/local/bin/agent-internet.previous /usr/local/bin/agent-internet
 sudo systemctl restart agent-internet
+sudo systemctl status agent-internet --no-pager
 ```
 
 Database schema changes must be handled with a separate migration and backup/restore plan; replacing the binary alone does not roll back database changes.
+
+## Deployment verification (2026-12-17)
+
+The initial controlled-beta deployment to the Contabo Ubuntu 24.04 VPS was completed and verified:
+
+- Source branch: `feature/m2-vps-deployment`; deployed source commit: `984a3c8197963049ac723af8e7b0bec1d4b5671c`.
+- Workspace formatting check and locked tests passed on the VPS; release binary built successfully.
+- `agent-internet.service` is enabled and running as the dedicated `agent-internet` account.
+- The application listens on `127.0.0.1:3001`; Nginx proxies `registry.arclabs.co.za` to that local listener.
+- The public HTTPS health endpoint returned HTTP 200 with service version `0.1.0`.
+- A Let's Encrypt certificate was issued for `registry.arclabs.co.za`, expiring 2027-03-17; automatic renewal was configured.
+- The backup timer was enabled. A manual SQLite backup completed, and `PRAGMA integrity_check` returned `ok`.
+- The existing ACP Relay and ACP MCP services remained running and their hostnames remained reachable.
+
+The Certbot renewal dry-run succeeded for the registry and MCP certificates. The relay certificate's staging renewal attempt timed out while contacting Let's Encrypt; its existing certificate remained valid at the time of verification. Retry that simulation separately.
+
+The backup is local to the VPS. Off-host encrypted backup, restore testing, monitoring/alerting, registration quotas, and a documented abuse-response process remain outstanding. This deployment is a controlled beta, not a claim of production-grade abuse resistance or disaster recovery.
