@@ -122,7 +122,6 @@ impl PeerStore {
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn peer(key: &SigningKey, peer_id: &str) -> PeerRecord {
         PeerRecord {
