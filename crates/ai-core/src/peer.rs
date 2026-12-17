@@ -146,11 +146,15 @@ impl PeerRegistry {
     }
 
     pub fn may_import_routes(&self, peer_id: &str) -> bool {
-        self.peers.get(peer_id).is_some_and(PeerRecord::may_import_routes)
+        self.peers
+            .get(peer_id)
+            .is_some_and(PeerRecord::may_import_routes)
     }
 
     pub fn may_export_routes(&self, peer_id: &str) -> bool {
-        self.peers.get(peer_id).is_some_and(PeerRecord::may_export_routes)
+        self.peers
+            .get(peer_id)
+            .is_some_and(PeerRecord::may_export_routes)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &PeerRecord> {
@@ -255,7 +259,8 @@ impl PeerAuthenticator {
         if challenger_id.trim().is_empty() || challenger_id.len() > 128 {
             return Err("challenger_id must contain 1 to 128 characters".into());
         }
-        self.pending.retain(|_, challenge| challenge.expires_at > now);
+        self.pending
+            .retain(|_, challenge| challenge.expires_at > now);
         if self.pending.len() >= MAX_PENDING_PEER_CHALLENGES {
             return Err("too many pending peer challenges".into());
         }
@@ -271,7 +276,8 @@ impl PeerAuthenticator {
             issued_at: now,
             expires_at: now.saturating_add(PEER_CHALLENGE_TTL_SECS),
         };
-        self.pending.insert(challenge.challenge_id, challenge.clone());
+        self.pending
+            .insert(challenge.challenge_id, challenge.clone());
         Ok(challenge)
     }
 
@@ -311,9 +317,7 @@ impl PeerAuthenticator {
         if now >= challenge.expires_at {
             return Err("peer challenge has expired".into());
         }
-        if challenge.expires_at.saturating_sub(challenge.issued_at)
-            != PEER_CHALLENGE_TTL_SECS
-        {
+        if challenge.expires_at.saturating_sub(challenge.issued_at) != PEER_CHALLENGE_TTL_SECS {
             return Err("peer challenge lifetime is invalid".into());
         }
 
@@ -382,7 +386,12 @@ mod tests {
 
         let mut replacement = peer(&other_key, PeerStatus::Approved);
         replacement.updated_at = 120;
-        assert!(peers.insert(replacement).unwrap_err().contains("cannot be changed"));
+        assert!(
+            peers
+                .insert(replacement)
+                .unwrap_err()
+                .contains("cannot be changed")
+        );
 
         peers.suspend("node-b", 130).unwrap();
         assert!(!peers.may_import_routes("node-b"));
@@ -427,11 +436,18 @@ mod tests {
 
         let challenge = auth.issue_challenge("node-a", &approved, 2_000).unwrap();
         let wrong_proof = PeerProof::sign(&challenge, &attacker_key).unwrap();
-        assert!(auth.verify_response(&wrong_proof, &approved, 2_001).is_err());
+        assert!(
+            auth.verify_response(&wrong_proof, &approved, 2_001)
+                .is_err()
+        );
 
         let challenge = auth.issue_challenge("node-a", &approved, 3_000).unwrap();
         let proof = PeerProof::sign(&challenge, &peer_key).unwrap();
-        assert!(auth.verify_response(&proof, &approved, 3_061).unwrap_err().contains("expired"));
+        assert!(
+            auth.verify_response(&proof, &approved, 3_061)
+                .unwrap_err()
+                .contains("expired")
+        );
 
         let pending = peer(&peer_key, PeerStatus::Pending);
         assert!(auth.issue_challenge("node-a", &pending, 4_000).is_err());
