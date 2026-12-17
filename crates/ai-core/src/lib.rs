@@ -1,3 +1,4 @@
+pub mod forwarding;
 pub mod registry;
 pub mod route_table;
 pub mod routing;
