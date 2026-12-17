@@ -1,4 +1,5 @@
 pub mod forwarding;
+pub mod peer;
 pub mod registry;
 pub mod route_table;
 pub mod routing;
