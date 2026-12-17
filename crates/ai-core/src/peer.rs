@@ -6,6 +6,7 @@ use uuid::Uuid;
 pub const PEER_PROTOCOL_VERSION: u16 = 1;
 pub const PEER_CHALLENGE_TTL_SECS: i64 = 60;
 pub const MAX_PENDING_PEER_CHALLENGES: usize = 256;
+pub const MAX_CONFIGURED_PEERS: usize = 32;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -92,6 +93,9 @@ impl PeerRegistry {
 
     pub fn insert(&mut self, peer: PeerRecord) -> Result<(), String> {
         peer.validate()?;
+        if !self.peers.contains_key(&peer.peer_id) && self.peers.len() >= MAX_CONFIGURED_PEERS {
+            return Err("configured peer limit reached".into());
+        }
         if let Some(existing) = self.peers.get(&peer.peer_id) {
             if existing.public_key != peer.public_key {
                 return Err("peer public key cannot be changed by an ordinary update".into());
@@ -242,6 +246,9 @@ impl PeerAuthenticator {
         now: i64,
     ) -> Result<PeerChallenge, String> {
         peer.validate()?;
+        if now < 0 {
+            return Err("challenge issue time must be non-negative".into());
+        }
         if peer.status != PeerStatus::Approved {
             return Err("only an approved peer can be challenged".into());
         }
@@ -297,6 +304,9 @@ impl PeerAuthenticator {
             || proof.expires_at != challenge.expires_at
         {
             return Err("peer proof does not match the issued challenge".into());
+        }
+        if now < challenge.issued_at {
+            return Err("local clock is earlier than the challenge issue time".into());
         }
         if now >= challenge.expires_at {
             return Err("peer challenge has expired".into());
@@ -378,6 +388,20 @@ mod tests {
         assert!(!peers.may_import_routes("node-b"));
         peers.revoke("node-b", 140).unwrap();
         assert!(peers.approve("node-b", 150).is_err());
+    }
+
+    #[test]
+    fn peer_registry_enforces_configured_peer_limit() {
+        let key = SigningKey::from_bytes(&[70u8; 32]);
+        let mut peers = PeerRegistry::new();
+        for index in 0..MAX_CONFIGURED_PEERS {
+            let mut record = peer(&key, PeerStatus::Pending);
+            record.peer_id = format!("node-{index}");
+            peers.insert(record).unwrap();
+        }
+        let mut extra = peer(&key, PeerStatus::Pending);
+        extra.peer_id = "node-over-limit".into();
+        assert!(peers.insert(extra).unwrap_err().contains("limit"));
     }
 
     #[test]
