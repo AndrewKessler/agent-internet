@@ -26,6 +26,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 struct AppState {
     db: Arc<Mutex<Connection>>,
+    _peer_store: peer_store::PeerStore,
 }
 
 impl AppState {
@@ -49,8 +50,10 @@ impl AppState {
              CREATE UNIQUE INDEX IF NOT EXISTS registry_active_name
                  ON registry(name) WHERE revoked_at IS NULL;",
         )?;
+        let peer_store = peer_store::PeerStore::open(path)?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
+            _peer_store: peer_store,
         })
     }
 
