@@ -1,0 +1,35 @@
+[Unit]
+Description=Agent Internet registry API
+Documentation=https://github.com/AndrewKessler/agent-internet
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=agent-internet
+Group=agent-internet
+EnvironmentFile=/etc/agent-internet/agent-internet.env
+ExecStart=/usr/local/bin/agent-internet
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/agent-internet
+
+[Install]
+WantedBy=multi-user.target
