@@ -81,7 +81,16 @@ The first protocol slice is implemented in `ai-core`:
 - `RouteTable` retains multiple candidates, enforces monotonically increasing sequence numbers per route/origin, rejects stale updates and withdrawals, prevents a withdrawn route from being resurrected by an older announcement, and excludes expired routes from candidates.
 - Focused unit tests cover valid signatures, tampering, wrong signing keys, TTL validation, multiple candidates, stale messages, withdrawal, and expiry.
 
-This is an in-memory protocol model only. A signed forwarding-envelope model with chained hop signatures and loop checks is also implemented, but it is not yet connected to authenticated peer sessions or network exchange. Persistent peer/route storage, API endpoints, enforceable import/export policy, and local policy ranking remain unimplemented.
+The peer-management foundation is now also implemented in `ai-core::peer`:
+- Peer records carry an Ed25519 identity key, endpoint, lifecycle status, independent route-import/export and membership-gossip permissions, and a per-peer route quota.
+- The in-memory peer registry enforces explicit approval, suspends/revokes peers, disables permissions for non-approved states, and prevents ordinary updates from silently changing a peer's key.
+- A challenge-response proof binds a fresh 256-bit nonce, one-time challenge ID, both node identities, protocol version, and challenge lifetime into an Ed25519 signature over RFC 8785 canonical JSON.
+- Challenges expire after 60 seconds, are bounded to 256 pending entries, and are consumed on the first verification attempt to prevent replay.
+- Tests cover approval lifecycle, permission gating, key continuity, correct proof, wrong key, expiry, identity binding, and replay rejection.
+
+This is protocol logic only: peer records are not yet persisted, no operator-authenticated peer-management API is exposed, and the challenge exchange is not yet wired to a network transport or encrypted session. A successful proof demonstrates key possession; it does not by itself create a durable session.
+
+This is an in-memory protocol model only. A signed forwarding-envelope model with chained hop signatures and loop checks is also implemented, but it is not yet connected to authenticated peer sessions or network exchange. Peer policy and challenge-response primitives are implemented in core, but persistent peer storage, operator-authenticated management endpoints, transport integration, persistent route storage, and local route ranking remain unimplemented.
 
 ## Membership and bounded routing-state design
 
