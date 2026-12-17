@@ -101,17 +101,12 @@ impl RouteTable {
     }
 
     /// Return all currently valid candidate routes for a service in a stable order.
-    pub fn candidates(
-        &self,
-        service_name: &str,
-        now: i64,
-    ) -> Vec<&SignedRouteAnnouncement> {
+    pub fn candidates(&self, service_name: &str, now: i64) -> Vec<&SignedRouteAnnouncement> {
         self.routes
             .values()
             .filter_map(|state| {
                 let announcement = state.announcement.as_ref()?;
-                (state.service_name == service_name
-                    && announcement.announcement.expires_at > now)
+                (state.service_name == service_name && announcement.announcement.expires_at > now)
                     .then_some(announcement)
             })
             .collect()
@@ -181,14 +176,18 @@ mod tests {
         let mut table = RouteTable::new();
         let first = SigningKey::from_bytes(&[41u8; 32]);
         let second = SigningKey::from_bytes(&[42u8; 32]);
-        table.apply_announcement(
-            announcement(&first, Uuid::from_u128(1), "operator-a", 1, now),
-            now,
-        ).unwrap();
-        table.apply_announcement(
-            announcement(&second, Uuid::from_u128(2), "operator-b", 1, now),
-            now,
-        ).unwrap();
+        table
+            .apply_announcement(
+                announcement(&first, Uuid::from_u128(1), "operator-a", 1, now),
+                now,
+            )
+            .unwrap();
+        table
+            .apply_announcement(
+                announcement(&second, Uuid::from_u128(2), "operator-b", 1, now),
+                now,
+            )
+            .unwrap();
 
         assert_eq!(table.candidates("weather.lookup", now).len(), 2);
     }
@@ -199,14 +198,28 @@ mod tests {
         let key = SigningKey::from_bytes(&[43u8; 32]);
         let id = Uuid::from_u128(3);
         let mut table = RouteTable::new();
-        table.apply_announcement(announcement(&key, id, "operator-a", 2, now), now).unwrap();
+        table
+            .apply_announcement(announcement(&key, id, "operator-a", 2, now), now)
+            .unwrap();
 
         let stale = announcement(&key, id, "operator-a", 1, now);
-        assert!(table.apply_announcement(stale, now).unwrap_err().contains("stale"));
+        assert!(
+            table
+                .apply_announcement(stale, now)
+                .unwrap_err()
+                .contains("stale")
+        );
 
-        table.apply_withdrawal(withdrawal(&key, id, "operator-a", 3, now), now).unwrap();
+        table
+            .apply_withdrawal(withdrawal(&key, id, "operator-a", 3, now), now)
+            .unwrap();
         let stale_withdrawal = withdrawal(&key, id, "operator-a", 2, now);
-        assert!(table.apply_withdrawal(stale_withdrawal, now).unwrap_err().contains("stale"));
+        assert!(
+            table
+                .apply_withdrawal(stale_withdrawal, now)
+                .unwrap_err()
+                .contains("stale")
+        );
         assert!(table.candidates("weather.lookup", now).is_empty());
     }
 
@@ -216,8 +229,12 @@ mod tests {
         let key = SigningKey::from_bytes(&[44u8; 32]);
         let id = Uuid::from_u128(4);
         let mut table = RouteTable::new();
-        table.apply_announcement(announcement(&key, id, "operator-a", 1, now), now).unwrap();
-        table.apply_announcement(announcement(&key, id, "operator-a", 2, now), now).unwrap();
+        table
+            .apply_announcement(announcement(&key, id, "operator-a", 1, now), now)
+            .unwrap();
+        table
+            .apply_announcement(announcement(&key, id, "operator-a", 2, now), now)
+            .unwrap();
         table.apply_withdrawal(withdrawal(&key, id, "operator-a", 3, now), now).unwrap();
 
         let stale_refresh = announcement(&key, id, "operator-a", 2, now);
