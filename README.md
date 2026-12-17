@@ -2,7 +2,18 @@
 
 Agent Internet is a discovery and routing layer for autonomous agents and MCP services.
 
-## Current milestone: M1 registry foundation
+## Current milestone: M2 controlled beta deployment
+
+The M1 signed registry foundation has been deployed to the Contabo Ubuntu VPS at:
+
+- Public API: [https://registry.arclabs.co.za](https://registry.arclabs.co.za)
+- Health endpoint: [https://registry.arclabs.co.za/health](https://registry.arclabs.co.za/health)
+
+The initial deployment was verified on 2026-12-17. The Rust API runs as a dedicated systemd service, binds to `127.0.0.1:3001`, and is exposed through Nginx with HTTPS. SQLite persistence and a daily local backup timer are configured; a manual backup passed `PRAGMA integrity_check`.
+
+This is a controlled beta, not a claim of production-grade abuse resistance or disaster recovery. Registration is permissionless, and the current per-client Nginx rate limit is only a basic mitigation. Off-host encrypted backups, restore testing, monitoring/alerting, registration quotas, and an abuse-response process remain outstanding. See [the deployment guide](deploy/README.md) for the verified deployment record and operational instructions.
+
+## M1 registry foundation
 
 The registry API provides:
 
@@ -21,7 +32,7 @@ Registry records are stored in SQLite. The default database path is `data/agent-
 cargo run -p ai-server
 ```
 
-The server listens on `0.0.0.0:3000` by default. Set `PORT` to override the port.
+The server listens on `127.0.0.1:3000` by default. Set `PORT` to override the port and `HOST` to select the bind address. For local network access during development, explicitly set `HOST=0.0.0.0`; do not use that setting for a public deployment.
 
 For example, to use a database at a specific Windows path:
 
@@ -35,15 +46,24 @@ cargo run -p ai-server
 Run the workspace tests:
 
 ```powershell
-cargo test --workspace
+cargo fmt --all -- --check
+cargo test --workspace --locked
 ```
 
 The server's API lifecycle test uses a temporary SQLite database and verifies registration, duplicate-name rejection, persistence after reopening the database, resolution, capability/constraint discovery, update, rejection of a tampered signature, and revocation.
 
 ## Health check
 
+Local development:
+
 ```powershell
 Invoke-RestMethod http://127.0.0.1:3000/health
+```
+
+Deployed beta:
+
+```powershell
+Invoke-RestMethod https://registry.arclabs.co.za/health
 ```
 
 ## Registry API
@@ -95,9 +115,9 @@ Revoked records are not returned.
 
 Optional `constraints` is a URL-encoded JSON object. Discovery matches the requested capability and recursively matches the supplied constraint keys and values against each record's constraints.
 
-## Deployment status
+## Deployment
 
-M1 is a development foundation, not yet hardened for direct public-internet exposure. The server currently listens on all interfaces over plain HTTP. For any remote deployment, place it behind a TLS-terminating reverse proxy, restrict direct access to the application port with a firewall, and protect and back up the SQLite database and its WAL files. Rate limiting, discovery pagination, operational metrics, and broader production hardening remain future work.
+M2 deployment assets and the verified Contabo deployment record are in [deploy/README.md](deploy/README.md). The guide covers the dedicated systemd service, loopback-only API binding, Nginx reverse proxy, HTTPS via Certbot, daily SQLite backups, operational checks, updates and rollback.
 
 ## Scope boundaries
 

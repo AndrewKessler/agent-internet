@@ -1,0 +1,260 @@
+# M2: Contabo VPS deployment
+
+This guide deploys the Agent Internet registry to the existing Contabo Ubuntu 24.04 VPS. It uses the existing Nginx installation and keeps the Rust API and SQLite database private to the host.
+
+## Target topology
+
+- Public hostname: `registry.arclabs.co.za`
+- Public entry point: Nginx on TCP 80/443
+- Rust API: `127.0.0.1:3001` only
+- SQLite database: `/var/lib/agent-internet/registry.sqlite3`
+- Service account: `agent-internet` (no interactive login)
+- Backups: `/var/backups/agent-internet`, daily, 14-day local retention
+
+The existing ACP relay hostname `relay.arclabs.co.za` and MCP hostname `mcp.arclabs.co.za` are separate services. Do not expose TCP 3001 publicly.
+
+## 1. DNS
+
+At the DNS provider, add:
+
+| Type | Name | Value |
+|---|---|---|
+| A | `registry` | `77.216.251.63` |
+
+Do not add an AAAA record until IPv6 reachability and firewall policy have been tested separately. Wait for DNS propagation, then from Windows run:
+
+```powershell
+Resolve-DnsName registry.arclabs.co.za
+```
+
+The A record should resolve to `77.216.251.63`.
+
+## 2. Connect and inspect the existing host
+
+From Windows PowerShell:
+
+```powershell
+ssh -i "$env:USERPROFILE\.ssh\acp_vps_ed25519" acpadmin@77.216.251.63
+```
+
+Before changing anything, inspect the existing services and firewall:
+
+```bash
+sudo ufw status verbose
+sudo nginx -t
+sudo certbot certificates
+sudo ss -tulpn
+```
+
+Keep the existing ACP relay and MCP Nginx sites intact. If any command reports an unexpected state, stop and review it before continuing.
+
+## 3. Install build tools and compile
+
+Install the build dependencies:
+
+```bash
+sudo apt update
+sudo apt install -y build-essential pkg-config libsqlite3-dev sqlite3
+```
+
+Prepare the source directory and clone the deployment branch as the deployment user:
+
+```bash
+sudo mkdir -p /opt/agent-internet
+sudo chown acpadmin:acpadmin /opt/agent-internet
+cd /opt/agent-internet
+git clone --branch feature/m2-vps-deployment https://github.com/AndrewKessler/agent-internet.git .
+```
+
+Verify, test and build the checked-out source:
+
+```bash
+git status
+git log -1 --oneline
+cargo fmt --all -- --check
+cargo test --workspace --locked
+cargo build --release --workspace --locked
+sudo install -o root -g root -m 0755 target/release/ai-server /usr/local/bin/agent-internet
+```
+
+The build uses the committed `Cargo.lock`. Run the tests before installing a new binary.
+
+## 4. Create the service account and data directory
+
+Create a system account without populating the database directory with shell skeleton files:
+
+```bash
+id agent-internet >/dev/null 2>&1 || sudo useradd --system --home-dir /var/lib/agent-internet --no-create-home --shell /usr/sbin/nologin agent-internet
+sudo install -d -o agent-internet -g agent-internet -m 0750 /var/lib/agent-internet
+sudo install -d -o root -g root -m 0755 /etc/agent-internet
+```
+
+Create the environment file:
+
+```bash
+sudo tee /etc/agent-internet/agent-internet.env >/dev/null <<'EOF'
+HOST=127.0.0.1
+PORT=3001
+DATABASE_PATH=/var/lib/agent-internet/registry.sqlite3
+EOF
+sudo chown root:root /etc/agent-internet/agent-internet.env
+sudo chmod 0600 /etc/agent-internet/agent-internet.env
+```
+
+Install and start the systemd service:
+
+```bash
+sudo install -m 0644 deploy/agent-internet.service /etc/systemd/system/agent-internet.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now agent-internet
+sudo systemctl status agent-internet --no-pager
+curl --fail http://127.0.0.1:3001/health
+```
+
+The local health check must succeed before configuring Nginx.
+
+## 5. Configure Nginx
+
+Install the rate-limit zone and virtual host:
+
+```bash
+sudo install -m 0644 deploy/nginx-agent-internet-limits.conf /etc/nginx/conf.d/agent-internet-limits.conf
+sudo install -m 0644 deploy/nginx-agent-internet.conf /etc/nginx/sites-available/agent-internet
+sudo ln -sfn /etc/nginx/sites-available/agent-internet /etc/nginx/sites-enabled/agent-internet
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+Check that the existing firewall allows Nginx traffic:
+
+```bash
+sudo ufw status verbose
+```
+
+If the existing `Nginx Full` application profile is not allowed, add it:
+
+```bash
+sudo ufw allow 'Nginx Full'
+```
+
+Do not add a UFW rule for port 3001. The application binds only to loopback.
+
+## 6. Issue the TLS certificate
+
+After DNS resolves correctly:
+
+```bash
+sudo certbot --nginx -d registry.arclabs.co.za
+```
+
+Certbot configures HTTPS for this hostname. Verify the public health endpoint:
+
+```bash
+curl --fail https://registry.arclabs.co.za/health
+```
+
+Test certificate renewal with:
+
+```bash
+sudo certbot renew --dry-run
+```
+
+A dry-run exercises all certificates managed by Certbot on the host. A transient failure for another hostname should be investigated separately; it does not by itself invalidate the registry certificate. Do not overwrite or remove the existing ACP relay or MCP Nginx sites.
+
+## 7. Configure daily SQLite backups
+
+The backup uses SQLite's online `.backup` command, which safely includes committed data when the database is operating in WAL mode.
+
+```bash
+sudo install -m 0750 deploy/agent-internet-backup.sh /usr/local/sbin/agent-internet-backup
+sudo install -m 0644 deploy/agent-internet-backup.service /etc/systemd/system/agent-internet-backup.service
+sudo install -m 0644 deploy/agent-internet-backup.timer /etc/systemd/system/agent-internet-backup.timer
+sudo systemctl daemon-reload
+sudo systemctl enable --now agent-internet-backup.timer
+sudo systemctl start agent-internet-backup.service
+sudo ls -lh /var/backups/agent-internet
+sudo systemctl list-timers agent-internet-backup.timer --no-pager
+```
+
+Verify the newest backup:
+
+```bash
+BACKUP=$(sudo find /var/backups/agent-internet -maxdepth 1 -type f -name 'registry-*.sqlite3' | sort | tail -n 1)
+sudo sqlite3 "$BACKUP" "PRAGMA integrity_check;"
+```
+
+The integrity check should return `ok`. Backups are root-readable only and retained locally for 14 days. This is not an off-host disaster-recovery copy; configure a separate encrypted off-host copy before relying on the VPS for important production records.
+
+## 8. Operational checks
+
+```bash
+sudo systemctl status agent-internet --no-pager
+sudo journalctl -u agent-internet -n 50 --no-pager
+sudo nginx -t
+sudo ufw status verbose
+sudo ss -tulpn | grep -E ':(80|443|3001)\b'
+curl --fail https://registry.arclabs.co.za/health
+sudo systemctl list-timers agent-internet-backup.timer --no-pager
+```
+
+Expected listener arrangement:
+
+- Nginx: public TCP 80/443.
+- Agent Internet: `127.0.0.1:3001`.
+- No public listener on TCP 3001.
+
+## 9. Public registration model
+
+The current API deliberately allows clients to register their own signed records without an operator account. The signing key controls later updates and revocation, but registration itself is permissionless. Nginx applies a basic per-client request rate limit; this is not a complete anti-abuse or Sybil-resistance system.
+
+Treat this deployment as a controlled beta until registration quotas, abuse monitoring, and an operational response process are defined. Clients must validate each record's signature and apply their own trust policy; presence in the registry is not an endorsement of the listed service.
+
+## 10. Updating the service
+
+When deploying a later approved commit, fetch and build the intended branch, then replace the binary and restart:
+
+```bash
+cd /opt/agent-internet
+git fetch origin
+git checkout feature/m2-vps-deployment
+git pull --ff-only
+cargo fmt --all -- --check
+cargo test --workspace --locked
+cargo build --release --workspace --locked
+sudo cp -a /usr/local/bin/agent-internet /usr/local/bin/agent-internet.previous
+sudo install -o root -g root -m 0755 target/release/ai-server /usr/local/bin/agent-internet
+sudo systemctl restart agent-internet
+sudo systemctl status agent-internet --no-pager
+curl --fail https://registry.arclabs.co.za/health
+```
+
+Do not run an update from an unreviewed branch or commit. Preserve the previous binary before replacing it.
+
+## 11. Rollback
+
+To roll back the executable:
+
+```bash
+sudo install -o root -g root -m 0755 /usr/local/bin/agent-internet.previous /usr/local/bin/agent-internet
+sudo systemctl restart agent-internet
+sudo systemctl status agent-internet --no-pager
+```
+
+Database schema changes must be handled with a separate migration and backup/restore plan; replacing the binary alone does not roll back database changes.
+
+## Deployment verification (2026-12-17)
+
+The initial controlled-beta deployment to the Contabo Ubuntu 24.04 VPS was completed and verified:
+
+- Source branch: `feature/m2-vps-deployment`; deployed source commit: `984a3c8197963049ac723af8e7b0bec1d4b5671c`.
+- Workspace formatting check and locked tests passed on the VPS; release binary built successfully.
+- `agent-internet.service` is enabled and running as the dedicated `agent-internet` account.
+- The application listens on `127.0.0.1:3001`; Nginx proxies `registry.arclabs.co.za` to that local listener.
+- The public HTTPS health endpoint returned HTTP 200 with service version `0.1.0`.
+- A Let's Encrypt certificate was issued for `registry.arclabs.co.za`, expiring 2027-03-17; automatic renewal was configured.
+- The backup timer was enabled. A manual SQLite backup completed, and `PRAGMA integrity_check` returned `ok`.
+- The existing ACP Relay and ACP MCP services remained running and their hostnames remained reachable.
+
+The Certbot renewal dry-run succeeded for the registry and MCP certificates. The relay certificate's staging renewal attempt timed out while contacting Let's Encrypt; its existing certificate remained valid at the time of verification. Retry that simulation separately.
+
+The backup is local to the VPS. Off-host encrypted backup, restore testing, monitoring/alerting, registration quotas, and a documented abuse-response process remain outstanding. This deployment is a controlled beta, not a claim of production-grade abuse resistance or disaster recovery.

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     env,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::Path as FsPath,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
@@ -431,7 +431,11 @@ async fn main() {
         .ok()
         .and_then(|value| value.parse::<u16>().ok())
         .unwrap_or(3000);
-    let address = SocketAddr::from(([0, 0, 0, 0], port));
+    let host = env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let ip = host
+        .parse::<IpAddr>()
+        .expect("HOST must be a valid IPv4 or IPv6 address");
+    let address = SocketAddr::new(ip, port);
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .expect("Failed to bind HTTP listener");
