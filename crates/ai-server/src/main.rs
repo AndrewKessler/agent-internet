@@ -1,3 +1,5 @@
+mod peer_store;
+
 use ai_core::HealthResponse;
 use ai_core::registry::{
     RegistryEntry, Revocation, ServiceRecord, SignedRevocation, SignedServiceRecord,
