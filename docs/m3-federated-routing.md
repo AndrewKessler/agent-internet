@@ -83,6 +83,12 @@ The first protocol slice is implemented in `ai-core`:
 
 This is an in-memory protocol model only. It does not yet implement peer authentication/session management, network exchange, propagation envelopes/path-loop protection, database persistence, API endpoints, or local policy ranking.
 
+## Membership and bounded routing-state design
+
+The membership, neighbour-selection, and route-capacity design is specified in [M3 membership and bounded routing state](m3-membership-and-routing-state.md). This separates known membership, explicitly approved peers, active neighbours, and service routes. It also defines authenticated peer-session requirements, Fireflies-inspired but non-compatible neighbour selection, per-peer/global quotas, bounded message and query work, incremental summaries, and on-demand resolution.
+
+The initial limits are proposed beta defaults for measurement, not protocol constants. The design explicitly does not claim global Sybil resistance or inherit Fireflies' formal guarantees.
+
 ## Remaining implementation sequence
 
 1. **Peer management:** persist configured peers and establish authenticated peer sessions; verify the immediate advertiser against explicit local peer configuration.
