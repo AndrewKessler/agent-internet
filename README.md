@@ -2,7 +2,18 @@
 
 Agent Internet is a discovery and routing layer for autonomous agents and MCP services.
 
-## Current milestone: M1 registry foundation
+## Current milestone: M2 controlled beta deployment
+
+The M1 signed registry foundation has been deployed to the Contabo Ubuntu VPS at:
+
+- Public API: [https://registry.arclabs.co.za](https://registry.arclabs.co.za)
+- Health endpoint: [https://registry.arclabs.co.za/health](https://registry.arclabs.co.za/health)
+
+The initial deployment was verified on 2026-12-17. The Rust API runs as a dedicated systemd service, binds to `127.0.0.1:3001`, and is exposed through Nginx with HTTPS. SQLite persistence and a daily local backup timer are configured; a manual backup passed `PRAGMA integrity_check`.
+
+This is a controlled beta, not a claim of production-grade abuse resistance or disaster recovery. Registration is permissionless, and the current per-client Nginx rate limit is only a basic mitigation. Off-host encrypted backups, restore testing, monitoring/alerting, registration quotas, and an abuse-response process remain outstanding. See [the deployment guide](deploy/README.md) for the verified deployment record and operational instructions.
+
+## M1 registry foundation
 
 The registry API provides:
 
@@ -35,15 +46,24 @@ cargo run -p ai-server
 Run the workspace tests:
 
 ```powershell
-cargo test --workspace
+cargo fmt --all -- --check
+cargo test --workspace --locked
 ```
 
 The server's API lifecycle test uses a temporary SQLite database and verifies registration, duplicate-name rejection, persistence after reopening the database, resolution, capability/constraint discovery, update, rejection of a tampered signature, and revocation.
 
 ## Health check
 
+Local development:
+
 ```powershell
 Invoke-RestMethod http://127.0.0.1:3000/health
+```
+
+Deployed beta:
+
+```powershell
+Invoke-RestMethod https://registry.arclabs.co.za/health
 ```
 
 ## Registry API
@@ -97,9 +117,7 @@ Optional `constraints` is a URL-encoded JSON object. Discovery matches the reque
 
 ## Deployment
 
-M2 deployment assets for the Contabo Ubuntu VPS are in [deploy/README.md](deploy/README.md). The guide configures a dedicated systemd service, loopback-only API binding, Nginx reverse proxy, HTTPS via Certbot, and daily SQLite backups. The target public hostname in the deployment template is `registry.arclabs.co.za`.
-
-The service is not considered production-ready until the deployment steps have been applied and externally verified. The deployment guide documents remaining operational work, including off-host backups, monitoring, and restore testing.
+M2 deployment assets and the verified Contabo deployment record are in [deploy/README.md](deploy/README.md). The guide covers the dedicated systemd service, loopback-only API binding, Nginx reverse proxy, HTTPS via Certbot, daily SQLite backups, operational checks, updates and rollback.
 
 ## Scope boundaries
 
