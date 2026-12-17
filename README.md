@@ -123,6 +123,6 @@ M2 deployment assets and the verified Contabo deployment record are in [deploy/R
 
 M3 is the next protocol milestone. It will connect independently operated Agent Internet nodes through configured peer relationships and signed route exchange. The intended capabilities include route announcements, authenticated withdrawals, multi-hop propagation, multiple candidate routes, local routing policy, and federated service resolution.
 
-The current M3 work establishes protocol requirements and acceptance criteria before implementation. See [the M3 federated routing design](docs/m3-federated-routing.md). The M3 protocol and implementation are not yet complete.
+The M3 work establishes signed route announcements, withdrawals, in-memory candidate routes, and forwarding-chain verification. The membership, peer trust, neighbour-selection, and bounded routing-state design is now documented in [the M3 federated routing design](docs/m3-federated-routing.md) and [the membership and routing-state design](docs/m3-membership-and-routing-state.md). The M3 protocol and implementation are not yet complete.
 
 Semantic search, post-quantum signature migration, Lineage notarisation, payments, and full BGP interoperability remain outside M3.
