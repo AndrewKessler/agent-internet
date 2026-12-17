@@ -235,7 +235,9 @@ mod tests {
         table
             .apply_announcement(announcement(&key, id, "operator-a", 2, now), now)
             .unwrap();
-        table.apply_withdrawal(withdrawal(&key, id, "operator-a", 3, now), now).unwrap();
+        table
+            .apply_withdrawal(withdrawal(&key, id, "operator-a", 3, now), now)
+            .unwrap();
 
         let stale_refresh = announcement(&key, id, "operator-a", 2, now);
         assert!(table.apply_announcement(stale_refresh, now).is_err());
