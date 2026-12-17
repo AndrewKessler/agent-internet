@@ -85,12 +85,11 @@ This is an in-memory protocol model only. It does not yet implement peer authent
 
 ## Remaining implementation sequence
 
-1. **Peer management:** persist configured peers and establish authenticated peer sessions.
-2. **Forwarding envelope:** define per-hop authenticated propagation metadata and loop prevention without requiring the origin to re-sign every hop.
-3. **Persistent route table:** persist multiple candidate routes and tombstones, retaining sequence state across restarts.
-4. **Policy and resolution:** filter/rank routes and expose federated resolution through the API.
-5. **Integration tests:** exercise two- and three-node topologies, propagation, withdrawal, stale messages, loops, and competing routes.
-6. **Operational documentation:** describe peer configuration, trust boundaries, route inspection, and recovery.
+1. **Peer management:** persist configured peers and establish authenticated peer sessions; verify the immediate advertiser against explicit local peer configuration.
+2. **Persistent route table:** persist multiple candidate routes and withdrawal tombstones, retaining sequence state across restarts.
+3. **Policy and resolution:** filter/rank routes and expose federated resolution through the API.
+4. **Integration tests:** exercise two- and three-node topologies, propagation, withdrawal, stale messages, loops, and competing routes.
+5. **Operational documentation:** describe peer configuration, trust boundaries, route inspection, and recovery.
 
 ## Acceptance criteria
 
