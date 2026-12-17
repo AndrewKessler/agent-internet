@@ -71,15 +71,26 @@ The precise schema, canonical encoding, signature envelope, and versioning rules
 - Return enough provenance and path information for clients/operators to understand why a route was selected.
 - Do not treat route presence as proof that a service is safe, reputable, or currently healthy.
 
-## Suggested implementation sequence
+## Implementation progress
 
-1. **Protocol model:** define peer, announcement, withdrawal, route-state, and policy data structures.
-2. **Peer management:** persist configured peers and establish authenticated peer sessions.
-3. **Signed route exchange:** implement announcement and withdrawal exchange with freshness checks.
-4. **Route table:** persist multiple candidate routes and expire stale entries.
-5. **Policy and resolution:** filter/rank routes and expose federated resolution through the API.
-6. **Integration tests:** exercise two- and three-node topologies, propagation, withdrawal, stale messages, loops, and competing routes.
-7. **Operational documentation:** describe peer configuration, trust boundaries, route inspection, and recovery.
+The first protocol slice is implemented in `ai-core`:
+
+- `RouteAnnouncement` and `SignedRouteAnnouncement` define origin-signed route statements using Ed25519 and RFC 8785 canonical JSON.
+- `RouteWithdrawal` and `SignedRouteWithdrawal` define authenticated withdrawals.
+- Semantic validation checks identity fields, non-zero sequence numbers, timestamp skew, expiry, a 24-hour maximum TTL, and basic route metadata.
+- `RouteTable` retains multiple candidates, enforces monotonically increasing sequence numbers per route/origin, rejects stale updates and withdrawals, prevents a withdrawn route from being resurrected by an older announcement, and excludes expired routes from candidates.
+- Focused unit tests cover valid signatures, tampering, wrong signing keys, TTL validation, multiple candidates, stale messages, withdrawal, and expiry.
+
+This is an in-memory protocol model only. It does not yet implement peer authentication/session management, network exchange, propagation envelopes/path-loop protection, database persistence, API endpoints, or local policy ranking.
+
+## Remaining implementation sequence
+
+1. **Peer management:** persist configured peers and establish authenticated peer sessions.
+2. **Forwarding envelope:** define per-hop authenticated propagation metadata and loop prevention without requiring the origin to re-sign every hop.
+3. **Persistent route table:** persist multiple candidate routes and tombstones, retaining sequence state across restarts.
+4. **Policy and resolution:** filter/rank routes and expose federated resolution through the API.
+5. **Integration tests:** exercise two- and three-node topologies, propagation, withdrawal, stale messages, loops, and competing routes.
+6. **Operational documentation:** describe peer configuration, trust boundaries, route inspection, and recovery.
 
 ## Acceptance criteria
 
