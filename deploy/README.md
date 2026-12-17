@@ -170,7 +170,13 @@ Expected listener arrangement:
 - Agent Internet: `127.0.0.1:3001`.
 - No public listener on TCP 3001.
 
-## 9. Updating the service
+## Public registration model
+
+The current API deliberately allows clients to register their own signed records without an operator account. The signing key controls later updates and revocation, but registration itself is permissionless. Nginx applies a basic per-client request rate limit; this is not a complete anti-abuse or Sybil-resistance system.
+
+Treat this deployment as a controlled beta until registration quotas, abuse monitoring, and an operational response process are defined. Clients must validate each record's signature and apply their own trust policy; presence in the registry is not an endorsement of the listed service.
+
+## 10. Updating the service
 
 When deploying a later approved commit, fetch and build the intended branch, then replace the binary and restart:
 
