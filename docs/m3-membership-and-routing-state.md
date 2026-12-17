@@ -161,8 +161,8 @@ A node should not need a complete copy of global membership or every service rou
 
 ## 7. Implementation sequence
 
-1. Persist peer records and lifecycle state.
-2. Implement authenticated challenge-response and bind sessions to approved peer keys.
+1. Persist peer records and lifecycle state; add operator-authenticated peer-management controls.
+2. Bind the implemented challenge-response proof to network transport and authenticated sessions.
 3. Enforce route-import permission and per-peer/global quotas at the route-table boundary.
 4. Add persistent route state and withdrawal tombstones.
 5. Implement bounded neighbour selection and liveness.
@@ -173,7 +173,7 @@ A node should not need a complete copy of global membership or every service rou
 ## 8. Acceptance criteria
 
 - Unknown or unapproved peers cannot import routes.
-- A peer session must prove possession of the configured key; key mismatch and replayed challenges fail.
+- A peer session must prove possession of the configured key; key mismatch and replayed challenges fail. (The core challenge-response primitive is implemented; transport/session integration remains outstanding.)
 - Import/export permissions are independent and enforced.
 - Per-peer and global route limits are enforced under concurrent updates.
 - One peer cannot evict another peer's routes by flooding.
