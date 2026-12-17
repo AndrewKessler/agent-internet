@@ -298,7 +298,7 @@ impl PeerAuthenticator {
         {
             return Err("peer proof does not match the issued challenge".into());
         }
-        if now > challenge.expires_at {
+        if now >= challenge.expires_at {
             return Err("peer challenge has expired".into());
         }
         if challenge.expires_at.saturating_sub(challenge.issued_at)
@@ -382,7 +382,6 @@ mod tests {
 
     #[test]
     fn challenge_response_proves_configured_peer_key_and_is_one_time() {
-        let local_key = SigningKey::from_bytes(&[73u8; 32]);
         let peer_key = SigningKey::from_bytes(&[74u8; 32]);
         let peer = peer(&peer_key, PeerStatus::Approved);
         let mut auth = PeerAuthenticator::new();
@@ -393,7 +392,6 @@ mod tests {
         assert!(auth.verify_response(&proof, &peer, 1_001).is_ok());
         assert_eq!(auth.pending_count(), 0);
         assert!(auth.verify_response(&proof, &peer, 1_002).is_err());
-        let _ = local_key;
     }
 
     #[test]
