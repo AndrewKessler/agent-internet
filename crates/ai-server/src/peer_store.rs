@@ -102,7 +102,10 @@ impl PeerStore {
     }
 
     pub fn list(&self) -> Result<Vec<PeerRecord>, String> {
-        let db = self.db.lock().map_err(|_| "peer database lock poisoned".to_string())?;
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "peer database lock poisoned".to_string())?;
         let mut statement = db
             .prepare("SELECT payload FROM peers ORDER BY peer_id")
             .map_err(|error| error.to_string())?;
