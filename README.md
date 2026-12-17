@@ -21,7 +21,7 @@ Registry records are stored in SQLite. The default database path is `data/agent-
 cargo run -p ai-server
 ```
 
-The server listens on `0.0.0.0:3000` by default. Set `PORT` to override the port.
+The server listens on `127.0.0.1:3000` by default. Set `PORT` to override the port and `HOST` to select the bind address. For local network access during development, explicitly set `HOST=0.0.0.0`; do not use that setting for a public deployment.
 
 For example, to use a database at a specific Windows path:
 
@@ -95,9 +95,11 @@ Revoked records are not returned.
 
 Optional `constraints` is a URL-encoded JSON object. Discovery matches the requested capability and recursively matches the supplied constraint keys and values against each record's constraints.
 
-## Deployment status
+## Deployment
 
-M1 is a development foundation, not yet hardened for direct public-internet exposure. The server currently listens on all interfaces over plain HTTP. For any remote deployment, place it behind a TLS-terminating reverse proxy, restrict direct access to the application port with a firewall, and protect and back up the SQLite database and its WAL files. Rate limiting, discovery pagination, operational metrics, and broader production hardening remain future work.
+M2 deployment assets for the Contabo Ubuntu VPS are in [deploy/README.md](deploy/README.md). The guide configures a dedicated systemd service, loopback-only API binding, Nginx reverse proxy, HTTPS via Certbot, and daily SQLite backups. The target public hostname in the deployment template is `registry.arclabs.co.za`.
+
+The service is not considered production-ready until the deployment steps have been applied and externally verified. The deployment guide documents remaining operational work, including off-host backups, monitoring, and restore testing.
 
 ## Scope boundaries
 
