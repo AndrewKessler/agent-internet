@@ -1,4 +1,4 @@
-use ai_core::peer::{PeerRecord, PeerStatus, MAX_CONFIGURED_PEERS};
+use ai_core::peer::{MAX_CONFIGURED_PEERS, PeerRecord, PeerStatus};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{path::Path, sync::Mutex};
 
@@ -33,7 +33,10 @@ impl PeerStore {
 
     pub fn insert(&self, peer: &PeerRecord) -> Result<(), String> {
         peer.validate()?;
-        let mut db = self.db.lock().map_err(|_| "peer database lock poisoned".to_string())?;
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| "peer database lock poisoned".to_string())?;
         let transaction = db.transaction().map_err(|error| error.to_string())?;
         let existing: Option<(String, String)> = transaction
             .query_row(
@@ -81,9 +84,16 @@ impl PeerStore {
     }
 
     pub fn get(&self, peer_id: &str) -> Result<Option<PeerRecord>, String> {
-        let db = self.db.lock().map_err(|_| "peer database lock poisoned".to_string())?;
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "peer database lock poisoned".to_string())?;
         let payload: Option<String> = db
-            .query_row("SELECT payload FROM peers WHERE peer_id = ?1", [peer_id], |row| row.get(0))
+            .query_row(
+                "SELECT payload FROM peers WHERE peer_id = ?1",
+                [peer_id],
+                |row| row.get(0),
+            )
             .optional()
             .map_err(|error| error.to_string())?;
         payload
@@ -106,8 +116,15 @@ impl PeerStore {
         .collect()
     }
 
-    pub fn set_status(&self, peer_id: &str, status: PeerStatus, now: i64) -> Result<PeerRecord, String> {
-        let mut peer = self.get(peer_id)?.ok_or_else(|| "peer not found".to_string())?;
+    pub fn set_status(
+        &self,
+        peer_id: &str,
+        status: PeerStatus,
+        now: i64,
+    ) -> Result<PeerRecord, String> {
+        let mut peer = self
+            .get(peer_id)?
+            .ok_or_else(|| "peer not found".to_string())?;
         if peer.status == PeerStatus::Revoked && status != PeerStatus::Revoked {
             return Err("revoked peer cannot be reactivated".into());
         }
@@ -144,12 +161,17 @@ mod tests {
         {
             let store = PeerStore::open(&path).unwrap();
             store.insert(&peer(&key, "node-b")).unwrap();
-            store.set_status("node-b", PeerStatus::Approved, 110).unwrap();
+            store
+                .set_status("node-b", PeerStatus::Approved, 110)
+                .unwrap();
         }
         let reopened = PeerStore::open(&path).unwrap();
         let restored = reopened.get("node-b").unwrap().unwrap();
         assert_eq!(restored.status, PeerStatus::Approved);
-        assert_eq!(restored.public_key, hex::encode(key.verifying_key().to_bytes()));
+        assert_eq!(
+            restored.public_key,
+            hex::encode(key.verifying_key().to_bytes())
+        );
     }
 
     #[test]
@@ -161,9 +183,20 @@ mod tests {
         let other = SigningKey::from_bytes(&[93u8; 32]);
         store.insert(&peer(&key, "node-b")).unwrap();
 
-        assert!(store.insert(&peer(&other, "node-b")).unwrap_err().contains("cannot be changed"));
-        store.set_status("node-b", PeerStatus::Revoked, 120).unwrap();
-        assert!(store.set_status("node-b", PeerStatus::Approved, 130).is_err());
+        assert!(
+            store
+                .insert(&peer(&other, "node-b"))
+                .unwrap_err()
+                .contains("cannot be changed")
+        );
+        store
+            .set_status("node-b", PeerStatus::Revoked, 120)
+            .unwrap();
+        assert!(
+            store
+                .set_status("node-b", PeerStatus::Approved, 130)
+                .is_err()
+        );
         assert_eq!(store.list().unwrap().len(), 1);
     }
 
@@ -176,6 +209,11 @@ mod tests {
         for index in 0..MAX_CONFIGURED_PEERS {
             store.insert(&peer(&key, &format!("node-{index}"))).unwrap();
         }
-        assert!(store.insert(&peer(&key, "node-over-limit")).unwrap_err().contains("limit"));
+        assert!(
+            store
+                .insert(&peer(&key, "node-over-limit"))
+                .unwrap_err()
+                .contains("limit")
+        );
     }
 }
