@@ -125,6 +125,6 @@ M3 extends the registry toward a federation of independently operated Agent Inte
 
 The M3 protocol is not complete. The remaining work includes transport-bound peer authentication, outbound peer transport, enforced route-import policy and quotas, bounded neighbour management, incremental route exchange, federated resolution, and multi-node integration tests. See the [M3 federated routing design](docs/m3-federated-routing.md) and [membership and bounded routing-state design](docs/m3-membership-and-routing-state.md).
 
-The next implementation slice is M3.1: hybrid TLS peer transport and exporter-based channel binding. Its design is documented in [M3.1 hybrid peer transport](docs/m3.1-hybrid-peer-transport.md). This is design work only; the hybrid transport has not yet been implemented or deployed.
+M3.1 has implemented the TLS transport foundation: TLS 1.3 with hybrid-only X25519MLKEM768 key exchange, exporter-bound peer challenge-response, bounded handshake framing, and an outbound peer client. The inbound listener is not yet wired into server startup, and authenticated channels are not yet connected to route exchange. This work is not deployed. See [M3.1 hybrid peer transport](docs/m3.1-hybrid-peer-transport.md) for implementation status and remaining acceptance criteria.
 
 Semantic search, Lineage notarisation, payments, and full BGP interoperability remain outside M3.
