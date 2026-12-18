@@ -1,4 +1,5 @@
-use ed25519_dalek::{Signer, SigningKey, Verifier};
+use ed25519_dalek::SigningKey;
+use crate::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -10,6 +11,8 @@ pub const MAX_ROUTE_HOPS: usize = 32;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SignedRouteHop {
     pub peer_id: String,
+    #[serde(default = "default_hop_signature_algorithm")]
+    pub signature_algorithm: String,
     pub peer_public_key: String,
     pub signature: String,
 }
@@ -29,8 +32,11 @@ struct HopSigningPayload {
     announcement_signature: String,
     previous_hops: Vec<SignedRouteHop>,
     peer_id: String,
+    signature_algorithm: String,
     peer_public_key: String,
 }
+
+fn default_hop_signature_algorithm() -> String { "ed25519".into() }
 
 impl SignedRouteEnvelope {
     pub fn from_origin(announcement: SignedRouteAnnouncement) -> Result<Self, String> {
@@ -41,8 +47,19 @@ impl SignedRouteEnvelope {
         })
     }
 
-    /// Append this operator to the forwarding chain and sign the full prefix.
+    /// Compatibility helper for Ed25519 forwarding keys.
     pub fn append_hop(&self, peer_id: &str, key: &SigningKey) -> Result<Self, String> {
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", key.to_bytes().to_vec())?;
+        self.append_hop_with(peer_id, &signer)
+    }
+
+    /// Append this operator using the configured signature provider.
+    pub fn append_hop_with(
+        &self,
+        peer_id: &str,
+        key: &PeerSigningKey,
+    ) -> Result<Self, String> {
         self.verify()?;
         if peer_id.trim().is_empty() || peer_id.len() > 128 {
             return Err("peer_id must contain 1 to 128 characters".into());
@@ -57,24 +74,26 @@ impl SignedRouteEnvelope {
             return Err("peer already appears in the forwarding path".into());
         }
 
-        let peer_public_key = hex::encode(key.verifying_key().to_bytes());
+        let peer_public_key = key.public_key_hex()?;
         let payload = HopSigningPayload {
             route_id: self.announcement.announcement.route_id,
             origin_id: self.announcement.announcement.origin_id.clone(),
             announcement_signature: self.announcement.signature.clone(),
             previous_hops: self.hops.clone(),
             peer_id: peer_id.to_string(),
+            signature_algorithm: key.algorithm().to_string(),
             peer_public_key: peer_public_key.clone(),
         };
         let bytes = serde_jcs::to_vec(&payload)
             .map_err(|error| format!("could not canonicalize route hop: {error}"))?;
-        let signature = key.sign(&bytes);
+        let signature = key.sign_hex(&bytes)?;
 
         let mut forwarded = self.clone();
         forwarded.hops.push(SignedRouteHop {
             peer_id: peer_id.to_string(),
+            signature_algorithm: key.algorithm().to_string(),
             peer_public_key,
-            signature: hex::encode(signature.to_bytes()),
+            signature,
         });
         Ok(forwarded)
     }
@@ -97,24 +116,24 @@ impl SignedRouteEnvelope {
                 return Err("route forwarding path contains a loop".into());
             }
 
-            let public_key_bytes = decode_hex::<32>(&hop.peer_public_key, "peer public key")?;
-            let verifying_key = ed25519_dalek::VerifyingKey::from_bytes(&public_key_bytes)
-                .map_err(|_| "invalid forwarding peer public key".to_string())?;
-            let signature_bytes = decode_hex::<64>(&hop.signature, "hop signature")?;
-            let signature = ed25519_dalek::Signature::from_bytes(&signature_bytes);
+            let registry = PeerCryptoRegistry::with_builtin_providers();
+            let provider = registry.provider(&hop.signature_algorithm)?;
+            let public_key_bytes = hex::decode(&hop.peer_public_key)
+                .map_err(|_| "peer public key must be hexadecimal".to_string())?;
+            let signature_bytes = hex::decode(&hop.signature)
+                .map_err(|_| "hop signature must be hexadecimal".to_string())?;
             let payload = HopSigningPayload {
                 route_id: self.announcement.announcement.route_id,
                 origin_id: origin_id.clone(),
                 announcement_signature: self.announcement.signature.clone(),
                 previous_hops: self.hops[..index].to_vec(),
                 peer_id: hop.peer_id.clone(),
+                signature_algorithm: hop.signature_algorithm.clone(),
                 peer_public_key: hop.peer_public_key.clone(),
             };
             let bytes = serde_jcs::to_vec(&payload)
                 .map_err(|error| format!("could not canonicalize route hop: {error}"))?;
-            verifying_key
-                .verify(&bytes, &signature)
-                .map_err(|_| "route forwarding hop signature verification failed".to_string())?;
+            provider.verify(&public_key_bytes, &bytes, &signature_bytes)?;
         }
         Ok(())
     }
@@ -138,11 +157,12 @@ impl SignedRouteEnvelope {
     /// The direct advertiser is the last forwarding hop, or the origin when
     /// the route has not yet been forwarded. The caller must compare this
     /// identity/key with its configured peer record.
-    pub fn immediate_advertiser(&self) -> (&str, &str) {
+    pub fn immediate_advertiser(&self) -> (&str, &str, &str) {
         match self.hops.last() {
-            Some(hop) => (&hop.peer_id, &hop.peer_public_key),
+            Some(hop) => (&hop.peer_id, &hop.signature_algorithm, &hop.peer_public_key),
             None => (
                 &self.announcement.announcement.origin_id,
+                &self.announcement.announcement.origin_signature_algorithm,
                 &self.announcement.announcement.origin_public_key,
             ),
         }
@@ -171,6 +191,7 @@ mod tests {
             capabilities: vec!["weather".into()],
             constraints: json!({"region":"global"}),
             origin_id: "origin".into(),
+            origin_signature_algorithm: "ed25519".into(),
             origin_public_key: hex::encode(key.verifying_key().to_bytes()),
             sequence: 1,
             issued_at: now,
