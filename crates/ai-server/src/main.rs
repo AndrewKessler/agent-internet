@@ -464,8 +464,9 @@ struct CreatePeerRequest {
     max_imported_routes: u32,
 }
 
-#[derive(Debug, Deserialize)]
-fn default_peer_signature_algorithm() -> String { "ed25519".into() }
+fn default_peer_signature_algorithm() -> String {
+    "ed25519".into()
+}
 
 #[derive(Debug, Deserialize)]
 struct SetPeerStatusRequest {
