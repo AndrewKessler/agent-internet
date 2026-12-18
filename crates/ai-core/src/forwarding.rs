@@ -200,6 +200,35 @@ mod tests {
         SignedRouteAnnouncement::sign(announcement, key).unwrap()
     }
 
+
+    #[test]
+    fn ml_dsa_65_route_origin_and_forwarding_hop_verify() {
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        let origin = PeerSigningKey::from_secret(&registry, "ml-dsa-65", vec![0x51; 32]).unwrap();
+        let relay = PeerSigningKey::from_secret(&registry, "ml-dsa-65", vec![0x52; 32]).unwrap();
+        let now = 1_800_000_000;
+        let announcement = RouteAnnouncement {
+            route_id: Uuid::from_u128(901),
+            service_name: "pq.weather".into(),
+            endpoint: "https://pq-origin.example.test/mcp".into(),
+            capabilities: vec!["weather".into()],
+            constraints: json!({}),
+            origin_id: "pq-origin".into(),
+            origin_signature_algorithm: "ml-dsa-65".into(),
+            origin_public_key: origin.public_key_hex().unwrap(),
+            sequence: 1,
+            issued_at: now,
+            expires_at: now + 3600,
+        };
+        let signed = SignedRouteAnnouncement::sign_with(announcement, &origin).unwrap();
+        let envelope = SignedRouteEnvelope::from_origin(signed)
+            .unwrap()
+            .append_hop_with("pq-relay", &relay)
+            .unwrap();
+        assert!(envelope.validate_for("pq-receiver", now).is_ok());
+        assert_eq!(envelope.immediate_advertiser().1, "ml-dsa-65");
+    }
+
     #[test]
     fn forwarding_chain_verifies_and_rejects_a_receiver_already_in_the_path() {
         let now = 1_800_000_000;
