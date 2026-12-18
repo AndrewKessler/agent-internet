@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
-pub const PEER_PROTOCOL_VERSION: u16 = 1;
+pub const PEER_PROTOCOL_VERSION: u16 = 2;
 pub const PEER_CHALLENGE_TTL_SECS: i64 = 60;
 pub const MAX_PENDING_PEER_CHALLENGES: usize = 256;
 pub const MAX_CONFIGURED_PEERS: usize = 32;
