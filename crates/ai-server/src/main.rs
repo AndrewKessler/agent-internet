@@ -920,6 +920,12 @@ async fn resolve_routes_federated(
             "service_name must contain 1 to 253 characters",
         ));
     }
+    if query.max_results == Some(0) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "max_results must be at least 1",
+        ));
+    }
     let local_peer_id = state.node_id.as_deref().ok_or_else(|| {
         error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1554,6 +1560,16 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(body["error"].as_str().unwrap().contains("service_name"));
+
+        let (status, body) = send(
+            app(AppState::open(&directory.path().join("other.sqlite3")).unwrap()),
+            "GET",
+            "/v1/routes/resolve/federated?service_name=weather.lookup&max_results=0".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains("max_results"));
     }
 
     #[tokio::test]
