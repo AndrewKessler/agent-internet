@@ -32,7 +32,6 @@ use tokio::{
 
 const MAX_FEDERATED_NEIGHBOUR_TIMEOUT_MS: u64 = 2_000;
 
-
 /// Execute a federated lookup initiated by this node's HTTP API. The coordinator
 /// applies the same in-flight bound and request-ID deduplication as inbound work.
 pub async fn resolve_from_origin(
@@ -151,7 +150,11 @@ async fn resolve_origin_leader(
                 Ok(response) => {
                     let Some(current_peer) = peer_store.get(&peer_id)? else {
                         partial = true;
-                        push_error(&mut neighbour_errors, &peer_id, "peer was removed during query");
+                        push_error(
+                            &mut neighbour_errors,
+                            &peer_id,
+                            "peer was removed during query",
+                        );
                         continue;
                     };
                     if current_peer.status != PeerStatus::Approved
