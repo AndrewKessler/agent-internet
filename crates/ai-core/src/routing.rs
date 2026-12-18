@@ -1,8 +1,8 @@
+use crate::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
-use crate::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
 
 pub const MAX_ROUTE_TTL_SECS: i64 = 24 * 60 * 60;
 pub const MAX_CLOCK_SKEW_SECS: i64 = 5 * 60;
@@ -42,14 +42,20 @@ impl SignedRouteAnnouncement {
         Self::sign_with(announcement, &signer)
     }
 
-    pub fn sign_with(mut announcement: RouteAnnouncement, key: &PeerSigningKey) -> Result<Self, String> {
+    pub fn sign_with(
+        mut announcement: RouteAnnouncement,
+        key: &PeerSigningKey,
+    ) -> Result<Self, String> {
         if announcement.origin_public_key != key.public_key_hex()? {
             return Err("signing key does not match origin_public_key".into());
         }
         announcement.origin_signature_algorithm = key.algorithm().to_string();
         let bytes = serde_jcs::to_vec(&announcement)
             .map_err(|error| format!("could not canonicalize route announcement: {error}"))?;
-        Ok(Self { announcement, signature: key.sign_hex(&bytes)? })
+        Ok(Self {
+            announcement,
+            signature: key.sign_hex(&bytes)?,
+        })
     }
 
     pub fn verify(&self) -> Result<(), String> {
@@ -128,14 +134,20 @@ impl SignedRouteWithdrawal {
         Self::sign_with(withdrawal, &signer)
     }
 
-    pub fn sign_with(mut withdrawal: RouteWithdrawal, key: &PeerSigningKey) -> Result<Self, String> {
+    pub fn sign_with(
+        mut withdrawal: RouteWithdrawal,
+        key: &PeerSigningKey,
+    ) -> Result<Self, String> {
         if withdrawal.origin_public_key != key.public_key_hex()? {
             return Err("signing key does not match origin_public_key".into());
         }
         withdrawal.origin_signature_algorithm = key.algorithm().to_string();
         let bytes = serde_jcs::to_vec(&withdrawal)
             .map_err(|error| format!("could not canonicalize route withdrawal: {error}"))?;
-        Ok(Self { withdrawal, signature: key.sign_hex(&bytes)? })
+        Ok(Self {
+            withdrawal,
+            signature: key.sign_hex(&bytes)?,
+        })
     }
 
     pub fn verify(&self) -> Result<(), String> {
@@ -204,7 +216,6 @@ mod tests {
             expires_at: now + 3600,
         }
     }
-
 
     #[test]
     fn ml_dsa_65_signs_and_verifies_route_announcements_and_withdrawals() {
