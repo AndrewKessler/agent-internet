@@ -304,7 +304,9 @@ pub async fn sync_with_peer(
             return Err("received a federated-resolution request while awaiting route sync".into());
         }
         PeerWireMessage::FederatedResolveResponse(_) => {
-            return Err("received a federated-resolution response while awaiting route sync".into());
+            return Err(
+                "received a federated-resolution response while awaiting route sync".into(),
+            );
         }
     };
     if ack.protocol_version != ROUTE_EXCHANGE_PROTOCOL_VERSION
