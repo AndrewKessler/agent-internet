@@ -671,7 +671,11 @@ async fn network_overview(
     let neighbours = state.neighbour_store.list().map_err(internal_error)?;
     let timestamp = now();
     let mut counts = NetworkPeerCounts {
-        total: peers.len(), pending: 0, approved: 0, suspended: 0, revoked: 0,
+        total: peers.len(),
+        pending: 0,
+        approved: 0,
+        suspended: 0,
+        revoked: 0,
     };
     let mut topology = Vec::with_capacity(peers.len());
     for peer in peers {
@@ -681,7 +685,10 @@ async fn network_overview(
             ai_core::peer::PeerStatus::Suspended => counts.suspended += 1,
             ai_core::peer::PeerStatus::Revoked => counts.revoked += 1,
         }
-        let neighbour = neighbours.iter().find(|item| item.peer_id == peer.peer_id).cloned();
+        let neighbour = neighbours
+            .iter()
+            .find(|item| item.peer_id == peer.peer_id)
+            .cloned();
         topology.push(NetworkPeerTopology {
             peer_id: peer.peer_id,
             status: peer.status,
@@ -696,10 +703,16 @@ async fn network_overview(
         configured: neighbours.len(),
         active,
         inactive: neighbours.len().saturating_sub(active),
-        with_recent_failures: neighbours.iter().filter(|item| item.consecutive_failures > 0).count(),
+        with_recent_failures: neighbours
+            .iter()
+            .filter(|item| item.consecutive_failures > 0)
+            .count(),
         max_active: neighbour_store::MAX_ACTIVE_NEIGHBOURS,
     };
-    let routes = state.observability_store.route_metrics(timestamp).map_err(internal_error)?;
+    let routes = state
+        .observability_store
+        .route_metrics(timestamp)
+        .map_err(internal_error)?;
     Ok(Json(NetworkOverviewResponse {
         perspective: "local_node_only",
         local_peer_id: state.node_id.clone(),
@@ -1783,7 +1796,13 @@ mod tests {
         state.peer_store.insert(&peer).unwrap();
         let router = app(state.clone());
 
-        let (status, _) = send(router.clone(), "GET", "/v1/admin/network/overview".into(), None).await;
+        let (status, _) = send(
+            router.clone(),
+            "GET",
+            "/v1/admin/network/overview".into(),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
         let (status, overview) = send_bearer(
@@ -1792,14 +1811,18 @@ mod tests {
             "/v1/admin/network/overview".into(),
             token,
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(overview["perspective"], "local_node_only");
         assert_eq!(overview["peers"]["total"], 1);
         assert_eq!(overview["peers"]["pending"], 1);
         assert_eq!(overview["peers"]["approved"], 0);
         assert_eq!(overview["neighbours"]["active"], 0);
-        assert_eq!(overview["neighbours"]["max_active"], neighbour_store::MAX_ACTIVE_NEIGHBOURS);
+        assert_eq!(
+            overview["neighbours"]["max_active"],
+            neighbour_store::MAX_ACTIVE_NEIGHBOURS
+        );
         assert_eq!(overview["topology"][0]["peer_id"], "node-pending");
         assert_eq!(overview["routes"]["active"], 0);
 
