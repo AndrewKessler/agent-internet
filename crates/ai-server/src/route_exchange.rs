@@ -75,9 +75,9 @@ impl RouteExchangeBatch {
             return Err("route-exchange batch exceeds the item limit".into());
         }
         if matches!(
-            self.next_cursor,
+            &self.next_cursor,
             Some(RouteExchangeCursor::Announcements(offset) | RouteExchangeCursor::Withdrawals(offset))
-                if offset > MAX_ROUTE_SYNC_OFFSET
+                if *offset > MAX_ROUTE_SYNC_OFFSET
         ) {
             return Err("route-exchange cursor exceeds the configured bound".into());
         }
