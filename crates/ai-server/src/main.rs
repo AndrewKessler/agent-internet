@@ -1106,8 +1106,14 @@ async fn set_peer_permissions(
         .get(&peer_id)
         .map_err(internal_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "peer not found"))?;
-    if peer.status == ai_core::peer::PeerStatus::Revoked {
-        return Err(error(StatusCode::CONFLICT, "revoked peer permissions cannot be changed"));
+    if matches!(
+        peer.status,
+        ai_core::peer::PeerStatus::Approved | ai_core::peer::PeerStatus::Revoked
+    ) {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "suspend the peer before changing its permissions",
+        ));
     }
     peer.permissions = request.permissions;
     peer.updated_at = now().max(peer.created_at);
