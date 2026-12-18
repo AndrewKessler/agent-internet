@@ -548,11 +548,26 @@ async fn execute_request(
 
     let mut forwarded_routes = Vec::with_capacity(routes.len());
     for envelope in routes {
-        match envelope.append_hop_with(local_peer_id, &local_signer) {
-            Ok(forwarded) => forwarded_routes.push(forwarded),
-            Err(reason) => {
+        if envelope.announcement.announcement.origin_id == local_peer_id {
+            if envelope.announcement.announcement.origin_public_key
+                != local_signer.public_key_hex()?
+                || envelope
+                    .announcement
+                    .announcement
+                    .origin_signature_algorithm
+                    != local_signer.algorithm()
+            {
                 partial = true;
-                push_error(&mut neighbour_errors, local_peer_id, &reason);
+                continue;
+            }
+            forwarded_routes.push(envelope);
+        } else {
+            match envelope.append_hop_with(local_peer_id, &local_signer) {
+                Ok(forwarded) => forwarded_routes.push(forwarded),
+                Err(reason) => {
+                    partial = true;
+                    push_error(&mut neighbour_errors, local_peer_id, &reason);
+                }
             }
         }
     }
