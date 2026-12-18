@@ -12,14 +12,13 @@ use ai_core::{
     peer::PEER_CHALLENGE_TTL_SECS,
     peer_crypto::{PeerCryptoRegistry, PeerSigningKey},
 };
-use serde::{Deserialize, Serialize};
 use rustls::pki_types::ServerName;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::{
     net::TcpStream,
     time::{Duration, timeout},
 };
-use rustls::pki_types::ServerName;
 use url::Url;
 use uuid::Uuid;
 
