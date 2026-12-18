@@ -236,7 +236,8 @@ Example request body for peer registration:
 ```json
 {
   "peer_id": "node-b",
-  "public_key": "<64-character-ed25519-public-key-hex>",
+  "signature_algorithm": "ed25519",
+  "public_key": "<hex-encoded-public-key-for-the-selected-algorithm>",
   "endpoint": "https://node-b.example.net",
   "max_imported_routes": 500,
   "permissions": {
@@ -269,7 +270,7 @@ NODE_PRIVATE_KEY_PATH=/etc/agent-internet/node-signing-key.hex
 
 Do not put private key material directly in the environment file. Generate the seed using a cryptographically secure random generator and provision it through a secure channel. Keep a protected offline backup and define key rotation before public federation.
 
-The peer signature layer uses a provider registry. The wire messages carry algorithm identifiers for both peer identities; public-key validation and signature verification are delegated to the matching provider. The server has built-in Ed25519 and ML-DSA-65 providers. Its allowed set is controlled by `NODE_ALLOWED_SIGNATURE_ALGORITHMS` (comma-separated, e.g. `ed25519,ml-dsa-65` or `ml-dsa-65` for PQ-only peer signatures). Unknown algorithms fail startup or peer admission; there is no silent fallback. The provider interface is designed to accept post-quantum implementations, but a provider such as FIPS 204 ML-DSA-65 must still be implemented, tested, independently reviewed, and registered before it can be selected. Merely setting an algorithm string does not enable PQ security.
+The peer signature layer uses a provider registry. Wire messages and configured peer records carry algorithm identifiers; key derivation and signature verification are delegated to the matching provider. Built-in providers are Ed25519 and FIPS 204 ML-DSA-65. The allowed set is controlled by `NODE_ALLOWED_SIGNATURE_ALGORITHMS` (comma-separated, e.g. `ed25519,ml-dsa-65` or `ml-dsa-65` for PQ-only peer signatures). Unknown or disallowed algorithms fail closed; there is no negotiation fallback. ML-DSA-65 uses a 32-byte seed, a 1,952-byte public key and a 3,309-byte signature. The RustCrypto implementation has not been independently audited; treat this as PQ-capable implementation work, not an audited production security claim.
 
 ### Mutual challenge-response
 
