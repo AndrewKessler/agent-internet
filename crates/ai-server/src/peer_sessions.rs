@@ -74,7 +74,6 @@ impl PeerSessions {
         self.issue_authenticated_session(peer, now)
     }
 
-
     pub fn issue_authenticated_session(
         &self,
         peer: &PeerRecord,
