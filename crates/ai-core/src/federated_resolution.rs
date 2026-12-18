@@ -130,6 +130,11 @@ impl FederatedResolveRequest {
         if self.remaining_hops > MAX_FEDERATED_RESOLVE_HOPS {
             return Err("federated resolve hop budget exceeds the maximum".into());
         }
+        if self.visited_nodes.len() + usize::from(self.remaining_hops)
+            != MAX_FEDERATED_RESOLVE_PATH
+        {
+            return Err("federated resolve path and remaining hop budget are inconsistent".into());
+        }
         Ok(())
     }
 }
@@ -241,10 +246,14 @@ mod tests {
     }
 
     #[test]
-    fn exhausted_hop_budget_is_rejected() {
+    fn exhausted_or_inconsistent_hop_budget_is_rejected() {
         let mut exhausted = request(1_000);
         exhausted.remaining_hops = 0;
         assert!(exhausted.validate_for_node("node-b", 1_100).is_err());
+
+        let mut extended = request(1_000).enter_node("node-b", 1_100).unwrap();
+        extended.remaining_hops = MAX_FEDERATED_RESOLVE_HOPS;
+        assert!(extended.validate_for_node("node-c", 1_200).is_err());
     }
 
     #[test]
