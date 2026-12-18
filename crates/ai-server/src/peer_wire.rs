@@ -1,6 +1,7 @@
 //! Versioned, explicitly tagged messages carried by authenticated peer channels.
 
 use crate::{
+    join_verification::{JoinVerificationChallenge, JoinVerificationProof},
     membership_store::{MembershipGossipAck, MembershipGossipRequest},
     route_exchange::{RouteExchangeAck, RouteExchangeBatch},
 };
@@ -19,6 +20,8 @@ pub enum PeerWireMessage {
     FederatedResolveResponse(FederatedResolveResponse),
     MembershipGossipRequest(MembershipGossipRequest),
     MembershipGossipResponse(MembershipGossipAck),
+    JoinVerificationChallenge(JoinVerificationChallenge),
+    JoinVerificationResponse(JoinVerificationProof),
 }
 
 #[cfg(test)]
