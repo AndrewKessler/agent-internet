@@ -535,10 +535,11 @@ pub async fn run_peer_listener(
         tokio::spawn(async move {
             let _permit = permit;
             let result = async {
-                let mut tls = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(socket))
-                    .await
-                    .map_err(|_| "inbound peer TLS handshake timed out".to_string())?
-                    .map_err(|error| format!("inbound peer TLS handshake failed: {error}"))?;
+                let mut tls =
+                    tokio::time::timeout(Duration::from_secs(10), acceptor.accept(socket))
+                        .await
+                        .map_err(|_| "inbound peer TLS handshake timed out".to_string())?
+                        .map_err(|error| format!("inbound peer TLS handshake failed: {error}"))?;
                 // The first frame selects either the established-peer handshake
                 // or the deliberately unauthenticated first-contact join proof.
                 let first: serde_json::Value = read_peer_handshake_frame(&mut tls).await?;
