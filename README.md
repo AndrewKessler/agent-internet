@@ -148,6 +148,10 @@ M3.1 implemented TLS 1.3 with hybrid-only X25519MLKEM768 key exchange and export
 Semantic search, Lineage notarisation, payments, and full BGP interoperability remain outside M3.
 
 
+## M4.6 peer network observability
+
+M4.6 adds an operator-authenticated, read-only local network overview covering peer lifecycle counts, direct-neighbour health, topology from this node's perspective, and route counts grouped by immediate advertiser. It does not activate peers, initiate connections, exchange routes, or change trust. See [M4.6 peer network observability](docs/m4.6-peer-network-observability.md).
+
 ## M4.5 operational peer management
 
 M4.5 adds a combined operator peer-health view, explicit retry recovery for approved and permissioned peers, and a persistent bounded audit history of peer-management actions. Retry requests clear backoff but do not activate peers or initiate connections; the normal sync loop remains responsible for selection. See [M4.5 operational peer management](docs/m4.5-operational-peer-management.md).
