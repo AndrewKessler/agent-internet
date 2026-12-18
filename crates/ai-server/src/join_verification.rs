@@ -299,7 +299,6 @@ pub async fn verify_candidate(
     proof.verify(&challenge, candidate, registry, &binding, now)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
