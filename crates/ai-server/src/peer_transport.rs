@@ -294,10 +294,32 @@ where
     S: AsyncWrite + Unpin,
     T: Serialize,
 {
+    write_frame_with_limit(stream, value, MAX_PEER_HANDSHAKE_FRAME_BYTES).await
+}
+
+pub const MAX_PEER_EXCHANGE_FRAME_BYTES: usize = 1024 * 1024;
+
+pub async fn write_peer_frame<S, T>(stream: &mut S, value: &T) -> Result<(), String>
+where
+    S: AsyncWrite + Unpin,
+    T: Serialize,
+{
+    write_frame_with_limit(stream, value, MAX_PEER_EXCHANGE_FRAME_BYTES).await
+}
+
+async fn write_frame_with_limit<S, T>(
+    stream: &mut S,
+    value: &T,
+    max_bytes: usize,
+) -> Result<(), String>
+where
+    S: AsyncWrite + Unpin,
+    T: Serialize,
+{
     let payload = serde_json::to_vec(value)
-        .map_err(|error| format!("could not encode peer handshake frame: {error}"))?;
-    if payload.is_empty() || payload.len() > MAX_PEER_HANDSHAKE_FRAME_BYTES {
-        return Err("peer handshake frame exceeds the configured size limit".into());
+        .map_err(|error| format!("could not encode peer protocol frame: {error}"))?;
+    if payload.is_empty() || payload.len() > max_bytes {
+        return Err("peer protocol frame exceeds the configured size limit".into());
     }
     timeout(PEER_HANDSHAKE_IO_TIMEOUT, async {
         stream.write_u32(payload.len() as u32).await?;
@@ -314,12 +336,28 @@ where
     S: AsyncRead + Unpin,
     T: serde::de::DeserializeOwned,
 {
+    read_frame_with_limit(stream, MAX_PEER_HANDSHAKE_FRAME_BYTES).await
+}
+
+pub async fn read_peer_frame<S, T>(stream: &mut S) -> Result<T, String>
+where
+    S: AsyncRead + Unpin,
+    T: serde::de::DeserializeOwned,
+{
+    read_frame_with_limit(stream, MAX_PEER_EXCHANGE_FRAME_BYTES).await
+}
+
+async fn read_frame_with_limit<S, T>(stream: &mut S, max_bytes: usize) -> Result<T, String>
+where
+    S: AsyncRead + Unpin,
+    T: serde::de::DeserializeOwned,
+{
     let payload = timeout(PEER_HANDSHAKE_IO_TIMEOUT, async {
         let length = stream.read_u32().await? as usize;
-        if length == 0 || length > MAX_PEER_HANDSHAKE_FRAME_BYTES {
+        if length == 0 || length > max_bytes {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "peer handshake frame length is invalid",
+                "peer protocol frame length is invalid",
             ));
         }
         let mut payload = vec![0u8; length];

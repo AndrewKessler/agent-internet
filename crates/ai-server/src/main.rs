@@ -1,12 +1,17 @@
 mod peer_sessions;
 mod peer_store;
 mod peer_transport;
+mod route_exchange;
 mod route_store;
 
 use ai_core::HealthResponse;
 use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
 use ai_core::registry::{
     RegistryEntry, Revocation, ServiceRecord, SignedRevocation, SignedServiceRecord,
+};
+use ai_core::routing::{
+    MAX_ROUTE_TTL_SECS, RouteAnnouncement, RouteWithdrawal, SignedRouteAnnouncement,
+    SignedRouteWithdrawal,
 };
 use axum::{
     Json, Router,
@@ -31,7 +36,7 @@ use uuid::Uuid;
 struct AppState {
     db: Arc<Mutex<Connection>>,
     peer_store: Arc<peer_store::PeerStore>,
-    _route_store: Arc<route_store::RouteStore>,
+    route_store: Arc<route_store::RouteStore>,
     peer_sessions: Arc<peer_sessions::PeerSessions>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     local_signer: Option<Arc<PeerSigningKey>>,
@@ -93,7 +98,7 @@ impl AppState {
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             peer_store: Arc::new(peer_store),
-            _route_store: Arc::new(route_store),
+            route_store: Arc::new(route_store),
             peer_sessions: Arc::new(peer_sessions::PeerSessions::new()),
             crypto_registry: Arc::new(crypto_registry),
             local_signer: local_signer.map(Arc::new),
@@ -476,6 +481,29 @@ fn default_peer_signature_algorithm() -> String {
 }
 
 #[derive(Debug, Deserialize)]
+struct CreateLocalRouteRequest {
+    #[serde(default)]
+    route_id: Option<Uuid>,
+    service_name: String,
+    endpoint: String,
+    #[serde(default)]
+    capabilities: Vec<String>,
+    #[serde(default = "empty_json_object")]
+    constraints: Value,
+    #[serde(default)]
+    ttl_secs: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RouteResolveQuery {
+    service_name: String,
+}
+
+fn empty_json_object() -> Value {
+    Value::Object(Default::default())
+}
+
+#[derive(Debug, Deserialize)]
 struct SetPeerStatusRequest {
     status: ai_core::peer::PeerStatus,
 }
@@ -713,6 +741,146 @@ async fn get_peer_session(
     Ok(Json(session))
 }
 
+async fn create_local_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CreateLocalRouteRequest>,
+) -> Result<(StatusCode, Json<SignedRouteAnnouncement>), (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    let local_id = state.node_id.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_ID must be configured before publishing local routes",
+        )
+    })?;
+    let signer = state.local_signer.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_PRIVATE_KEY_PATH must be configured before publishing local routes",
+        )
+    })?;
+    let endpoint = Url::parse(&request.endpoint).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "route endpoint must be a valid HTTPS URL",
+        )
+    })?;
+    if endpoint.scheme() != "https" || endpoint.host_str().is_none() {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "route endpoint must be an HTTPS URL with a host",
+        ));
+    }
+    let ttl_secs = request.ttl_secs.unwrap_or(3600);
+    if !(1..=MAX_ROUTE_TTL_SECS).contains(&ttl_secs) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "ttl_secs must be between 1 and 86400",
+        ));
+    }
+    let timestamp = now();
+    let route_id = request.route_id.unwrap_or_else(Uuid::new_v4);
+    let sequence = state
+        .route_store
+        .latest_sequence(route_id, local_id)
+        .map_err(internal_error)?
+        .map(|value| value.checked_add(1))
+        .unwrap_or(Some(1))
+        .ok_or_else(|| error(StatusCode::CONFLICT, "route sequence is exhausted"))?;
+    let announcement = RouteAnnouncement {
+        route_id,
+        service_name: request.service_name,
+        endpoint: request.endpoint,
+        capabilities: request.capabilities,
+        constraints: request.constraints,
+        origin_id: local_id.to_string(),
+        origin_signature_algorithm: signer.algorithm().to_string(),
+        origin_public_key: signer.public_key_hex().map_err(internal_error)?,
+        sequence,
+        issued_at: timestamp,
+        expires_at: timestamp.saturating_add(ttl_secs),
+    };
+    let signed = SignedRouteAnnouncement::sign_with(announcement, signer)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    signed
+        .validate_at(timestamp)
+        .map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?;
+    let update = state
+        .route_store
+        .apply_announcement(&signed, timestamp)
+        .map_err(|message| error(StatusCode::CONFLICT, message))?;
+    let status = match update {
+        ai_core::route_table::RouteUpdate::Inserted => StatusCode::CREATED,
+        ai_core::route_table::RouteUpdate::Updated => StatusCode::OK,
+        ai_core::route_table::RouteUpdate::Withdrawn => StatusCode::CONFLICT,
+    };
+    Ok((status, Json(signed)))
+}
+
+async fn withdraw_local_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(route_id): Path<Uuid>,
+) -> Result<Json<SignedRouteWithdrawal>, (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    let local_id = state.node_id.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_ID must be configured before withdrawing local routes",
+        )
+    })?;
+    let signer = state.local_signer.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_PRIVATE_KEY_PATH must be configured before withdrawing local routes",
+        )
+    })?;
+    let timestamp = now();
+    let current = state
+        .route_store
+        .candidate_for_origin(route_id, local_id, timestamp)
+        .map_err(internal_error)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "active local route not found"))?;
+    let sequence = current
+        .announcement
+        .sequence
+        .checked_add(1)
+        .ok_or_else(|| error(StatusCode::CONFLICT, "route sequence is exhausted"))?;
+    let withdrawal = RouteWithdrawal {
+        route_id,
+        service_name: current.announcement.service_name,
+        origin_id: local_id.to_string(),
+        origin_signature_algorithm: signer.algorithm().to_string(),
+        origin_public_key: signer.public_key_hex().map_err(internal_error)?,
+        sequence,
+        withdrawn_at: timestamp,
+    };
+    let signed = SignedRouteWithdrawal::sign_with(withdrawal, signer)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    state
+        .route_store
+        .apply_withdrawal(&signed, timestamp)
+        .map_err(|message| error(StatusCode::CONFLICT, message))?;
+    Ok(Json(signed))
+}
+
+async fn resolve_routes(
+    State(state): State<AppState>,
+    Query(query): Query<RouteResolveQuery>,
+) -> Result<Json<Vec<SignedRouteAnnouncement>>, (StatusCode, Json<ErrorResponse>)> {
+    if query.service_name.trim().is_empty() {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "service_name must not be empty",
+        ));
+    }
+    state
+        .route_store
+        .candidates(&query.service_name, now())
+        .map(Json)
+        .map_err(internal_error)
+}
+
 async fn set_peer_status(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -742,6 +910,10 @@ async fn set_peer_status(
             .peer_sessions
             .revoke_peer_sessions(&peer_id)
             .map_err(internal_error)?;
+        state
+            .route_store
+            .invalidate_peer_routes(&peer_id)
+            .map_err(internal_error)?;
     }
     Ok(Json(updated))
 }
@@ -754,6 +926,12 @@ fn app(state: AppState) -> Router {
         .route("/v1/registry/{id}/revoke", post(revoke))
         .route("/v1/resolve", get(resolve_by_name))
         .route("/v1/discover", get(discover))
+        .route("/v1/routes/resolve", get(resolve_routes))
+        .route("/v1/admin/routes", post(create_local_route))
+        .route(
+            "/v1/admin/routes/{route_id}/withdraw",
+            post(withdraw_local_route),
+        )
         .route("/v1/admin/peers", get(list_peers).post(create_peer))
         .route("/v1/admin/peers/{peer_id}/status", put(set_peer_status))
         .route("/v1/peer/session/challenge", post(issue_peer_challenge))
@@ -798,6 +976,75 @@ async fn main() {
         crypto_registry,
     )
     .expect("Failed to open registry database");
+
+    if let Ok(bind_address) = env::var("PEER_TLS_BIND_ADDR") {
+        let local_peer_id = state
+            .node_id
+            .clone()
+            .expect("NODE_ID is required when PEER_TLS_BIND_ADDR is configured");
+        let local_signer = state
+            .local_signer
+            .clone()
+            .expect("NODE_PRIVATE_KEY_PATH is required when PEER_TLS_BIND_ADDR is configured");
+        let certificate_path = env::var("PEER_TLS_CERT_PATH")
+            .expect("PEER_TLS_CERT_PATH is required when PEER_TLS_BIND_ADDR is configured");
+        let private_key_path = env::var("PEER_TLS_KEY_PATH")
+            .expect("PEER_TLS_KEY_PATH is required when PEER_TLS_BIND_ADDR is configured");
+        let bind_address: SocketAddr = bind_address
+            .parse()
+            .expect("PEER_TLS_BIND_ADDR must be a socket address");
+        let server_config = peer_transport::load_server_config(
+            FsPath::new(&certificate_path),
+            FsPath::new(&private_key_path),
+        )
+        .expect("Could not load hybrid peer TLS server configuration");
+        let peer_store = state.peer_store.clone();
+        let route_store = state.route_store.clone();
+        let crypto_registry = state.crypto_registry.clone();
+        tokio::spawn(async move {
+            if let Err(error) = route_exchange::run_peer_listener(
+                bind_address,
+                server_config,
+                local_peer_id,
+                local_signer,
+                peer_store,
+                route_store,
+                crypto_registry,
+            )
+            .await
+            {
+                eprintln!("Peer TLS listener stopped: {error}");
+            }
+        });
+    }
+
+    if let Ok(trust_roots_path) = env::var("PEER_TLS_TRUST_ROOTS_PATH") {
+        let local_peer_id = state
+            .node_id
+            .clone()
+            .expect("NODE_ID is required when outbound peer sync is configured");
+        let local_signer = state
+            .local_signer
+            .clone()
+            .expect("NODE_PRIVATE_KEY_PATH is required when outbound peer sync is configured");
+        let client_config = peer_transport::load_client_config(FsPath::new(&trust_roots_path))
+            .expect("Could not load peer TLS trust roots");
+        let sync_interval = env::var("PEER_SYNC_INTERVAL_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(route_exchange::DEFAULT_SYNC_INTERVAL_SECS);
+        tokio::spawn(route_exchange::run_peer_sync_loop(
+            local_peer_id,
+            local_signer,
+            state.peer_sessions.clone(),
+            state.peer_store.clone(),
+            state.route_store.clone(),
+            state.crypto_registry.clone(),
+            client_config,
+            sync_interval,
+        ));
+    }
+
     let application = app(state);
     let port = env::var("PORT")
         .ok()
@@ -904,6 +1151,75 @@ mod tests {
             serde_json::from_slice(&bytes).unwrap()
         };
         (status, value)
+    }
+
+    #[tokio::test]
+    async fn local_route_api_publishes_resolves_and_withdraws_signed_routes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("local-routes.sqlite3");
+        let token = "local-route-admin-token-with-more-than-32-characters";
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x61; 32]).unwrap();
+        let state = AppState::open_with_peer_crypto(
+            &path,
+            Some(token.into()),
+            Some("node-local".into()),
+            Some(signer),
+            registry,
+        )
+        .unwrap();
+        let router = app(state);
+        let request = serde_json::json!({
+            "service_name": "weather.lookup",
+            "endpoint": "https://weather.example.test/mcp",
+            "capabilities": ["weather"],
+            "constraints": {"region": "global"},
+            "ttl_secs": 3600
+        });
+        let (status, created) = send_bearer(
+            router.clone(),
+            "POST",
+            "/v1/admin/routes".into(),
+            token,
+            Some(request),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let signed: SignedRouteAnnouncement = serde_json::from_value(created).unwrap();
+        assert_eq!(signed.announcement.origin_id, "node-local");
+        signed.verify().unwrap();
+
+        let (status, resolved) = send(
+            router.clone(),
+            "GET",
+            "/v1/routes/resolve?service_name=weather.lookup".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(resolved.as_array().unwrap().len(), 1);
+
+        let (status, withdrawn) = send_bearer(
+            router.clone(),
+            "POST",
+            format!("/v1/admin/routes/{}/withdraw", signed.announcement.route_id),
+            token,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let signed_withdrawal: SignedRouteWithdrawal = serde_json::from_value(withdrawn).unwrap();
+        signed_withdrawal.verify().unwrap();
+
+        let (status, resolved) = send(
+            router,
+            "GET",
+            "/v1/routes/resolve?service_name=weather.lookup".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(resolved.as_array().unwrap().is_empty());
     }
 
     #[tokio::test]
