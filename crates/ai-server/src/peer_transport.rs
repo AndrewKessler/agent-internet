@@ -266,7 +266,13 @@ where
 {
     let challenge: PeerChallenge = read_frame(&mut stream).await?;
     respond_peer_handshake_with_challenge(
-        stream, challenge, local_peer_id, local_signer, peer_store, crypto_registry, now,
+        stream,
+        challenge,
+        local_peer_id,
+        local_signer,
+        peer_store,
+        crypto_registry,
+        now,
     )
     .await
 }
