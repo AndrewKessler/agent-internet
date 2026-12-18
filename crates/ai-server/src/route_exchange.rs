@@ -524,9 +524,56 @@ mod tests {
             &local_signer,
             &route_store,
             1_800_000_000,
+            None,
         )
         .unwrap();
         assert!(reflected.announcements.is_empty());
+    }
+
+    #[test]
+    fn export_cursor_pages_through_all_local_routes() {
+        let directory = tempdir().unwrap();
+        let route_store = RouteStore::open(&directory.path().join("node-b.sqlite3")).unwrap();
+        let local_key = SigningKey::from_bytes(&[185u8; 32]);
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let local_signer =
+            PeerSigningKey::from_secret(&registry, "ed25519", local_key.to_bytes().to_vec())
+                .unwrap();
+        let destination_key = SigningKey::from_bytes(&[186u8; 32]);
+        let destination = peer_record(&destination_key, "node-c");
+        let now = 1_800_000_000;
+
+        for route_id in 1..=12 {
+            let route = signed_route(&local_key, "node-b", 1_000 + route_id, now);
+            route_store.apply_announcement(&route, now).unwrap();
+        }
+
+        let first = build_export_batch(
+            &destination,
+            "node-b",
+            &local_signer,
+            &route_store,
+            now,
+            None,
+        )
+        .unwrap();
+        assert_eq!(first.announcements.len(), MAX_ROUTE_ITEMS_PER_BATCH);
+        assert_eq!(
+            first.next_cursor,
+            Some(RouteExchangeCursor::Announcements(MAX_ROUTE_ITEMS_PER_BATCH))
+        );
+
+        let second = build_export_batch(
+            &destination,
+            "node-b",
+            &local_signer,
+            &route_store,
+            now,
+            first.next_cursor,
+        )
+        .unwrap();
+        assert_eq!(second.announcements.len(), 2);
+        assert!(second.next_cursor.is_none());
     }
 
     #[test]
