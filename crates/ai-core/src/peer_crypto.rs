@@ -95,7 +95,11 @@ impl PeerSigningKey {
     ) -> Result<Self, String> {
         let provider = registry.provider(algorithm)?;
         // Validate the secret and ensure the provider can derive a public key.
-        provider.public_key(&secret)?;
+        if let Err(error) = provider.public_key(&secret) {
+            let mut secret = secret;
+            secret.zeroize();
+            return Err(error);
+        }
         Ok(Self {
             algorithm: algorithm.to_string(),
             secret,
@@ -175,23 +179,21 @@ impl PeerSignatureProvider for Ed25519Provider {
     }
 
     fn public_key(&self, secret: &[u8]) -> Result<Vec<u8>, String> {
-        let seed: [u8; 32] = secret
+        let mut seed: [u8; 32] = secret
             .try_into()
             .map_err(|_| "Ed25519 private seed must be exactly 32 bytes".to_string())?;
-        Ok(SigningKey::from_bytes(&seed)
-            .verifying_key()
-            .to_bytes()
-            .to_vec())
+        let key = SigningKey::from_bytes(&seed);
+        seed.zeroize();
+        Ok(key.verifying_key().to_bytes().to_vec())
     }
 
     fn sign(&self, secret: &[u8], message: &[u8]) -> Result<Vec<u8>, String> {
-        let seed: [u8; 32] = secret
+        let mut seed: [u8; 32] = secret
             .try_into()
             .map_err(|_| "Ed25519 private seed must be exactly 32 bytes".to_string())?;
-        Ok(SigningKey::from_bytes(&seed)
-            .sign(message)
-            .to_bytes()
-            .to_vec())
+        let key = SigningKey::from_bytes(&seed);
+        seed.zeroize();
+        Ok(key.sign(message).to_bytes().to_vec())
     }
 
     fn verify(&self, public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), String> {
