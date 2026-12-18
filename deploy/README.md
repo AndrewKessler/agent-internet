@@ -255,8 +255,9 @@ This is an initial single-token operator control, not multi-user administration 
 Each node needs a stable `NODE_ID`, a local signing algorithm, and a private-key seed file readable only by the service account:
 
 - `NODE_ID`: unique stable node identity.
-- `NODE_SIGNATURE_ALGORITHM`: provider identifier; currently `ed25519`.
-- `NODE_PRIVATE_KEY_PATH`: path to a file containing the private seed as hexadecimal text. For Ed25519 this is 32 bytes (64 hexadecimal characters). Set file ownership to the service account and permissions to `0600`.
+- `NODE_SIGNATURE_ALGORITHM`: provider identifier; `ed25519` or `ml-dsa-65`.
+- `NODE_PRIVATE_KEY_PATH`: path to a file containing the private seed as hexadecimal text. Both Ed25519 and ML-DSA-65 use a 32-byte seed (64 hexadecimal characters). Set file ownership to the service account and permissions to `0600`.
+- `NODE_ALLOWED_SIGNATURE_ALGORITHMS`: comma-separated allow-list, e.g. `ed25519,ml-dsa-65` or `ml-dsa-65` for PQ-only peer signatures. If omitted, both built-in providers are enabled.
 
 Example environment entries:
 
@@ -268,7 +269,7 @@ NODE_PRIVATE_KEY_PATH=/etc/agent-internet/node-signing-key.hex
 
 Do not put private key material directly in the environment file. Generate the seed using a cryptographically secure random generator and provision it through a secure channel. Keep a protected offline backup and define key rotation before public federation.
 
-The peer signature layer uses a provider registry. The wire messages carry algorithm identifiers for both peer identities; public-key validation and signature verification are delegated to the matching provider. The server currently registers only the Ed25519 provider. The provider interface is designed to accept post-quantum implementations, but a provider such as FIPS 204 ML-DSA-65 must still be implemented, tested, independently reviewed, and registered before it can be selected. Merely setting an algorithm string does not enable PQ security.
+The peer signature layer uses a provider registry. The wire messages carry algorithm identifiers for both peer identities; public-key validation and signature verification are delegated to the matching provider. The server has built-in Ed25519 and ML-DSA-65 providers. Its allowed set is controlled by `NODE_ALLOWED_SIGNATURE_ALGORITHMS` (comma-separated, e.g. `ed25519,ml-dsa-65` or `ml-dsa-65` for PQ-only peer signatures). Unknown algorithms fail startup or peer admission; there is no silent fallback. The provider interface is designed to accept post-quantum implementations, but a provider such as FIPS 204 ML-DSA-65 must still be implemented, tested, independently reviewed, and registered before it can be selected. Merely setting an algorithm string does not enable PQ security.
 
 ### Mutual challenge-response
 
