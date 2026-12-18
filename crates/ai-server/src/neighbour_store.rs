@@ -171,6 +171,7 @@ impl NeighbourStore {
             )
             .map_err(|error| error.to_string())?;
         transaction.commit().map_err(|error| error.to_string())?;
+        drop(db);
         self.get(peer_id)?
             .ok_or_else(|| "neighbour record disappeared after failure update".into())
     }
