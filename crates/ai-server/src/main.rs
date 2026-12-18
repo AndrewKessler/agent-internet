@@ -495,6 +495,22 @@ async fn create_peer(
     };
     peer.validate()
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    let endpoint = Url::parse(&peer.endpoint)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "peer endpoint must be a valid HTTPS URL"))?;
+    if endpoint.scheme() != "https" || endpoint.host_str().is_none() {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "peer endpoint must be an HTTPS URL with a host",
+        ));
+    }
+    if state
+        ._peer_store
+        .get(&peer.peer_id)
+        .map_err(internal_error)?
+        .is_some()
+    {
+        return Err(error(StatusCode::CONFLICT, "peer identity is already configured"));
+    }
     state
         ._peer_store
         .insert(&peer)
