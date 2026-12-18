@@ -1,4 +1,5 @@
 mod peer_store;
+mod route_store;
 
 use ai_core::HealthResponse;
 use ai_core::registry::{
@@ -27,6 +28,7 @@ use uuid::Uuid;
 struct AppState {
     db: Arc<Mutex<Connection>>,
     _peer_store: Arc<peer_store::PeerStore>,
+    _route_store: Arc<route_store::RouteStore>,
     admin_token: Option<Arc<Vec<u8>>>,
 }
 
@@ -56,9 +58,11 @@ impl AppState {
                  ON registry(name) WHERE revoked_at IS NULL;",
         )?;
         let peer_store = peer_store::PeerStore::open(path)?;
+        let route_store = route_store::RouteStore::open(path)?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             _peer_store: Arc::new(peer_store),
+            _route_store: Arc::new(route_store),
             admin_token: admin_token.map(|token| Arc::new(token.into_bytes())),
         })
     }
