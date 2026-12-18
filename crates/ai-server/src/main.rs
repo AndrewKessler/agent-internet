@@ -6,6 +6,10 @@ mod route_store;
 
 use ai_core::HealthResponse;
 use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
+use ai_core::routing::{
+    MAX_ROUTE_TTL_SECS, RouteAnnouncement, RouteWithdrawal, SignedRouteAnnouncement,
+    SignedRouteWithdrawal,
+};
 use ai_core::registry::{
     RegistryEntry, Revocation, ServiceRecord, SignedRevocation, SignedServiceRecord,
 };
@@ -477,6 +481,29 @@ fn default_peer_signature_algorithm() -> String {
 }
 
 #[derive(Debug, Deserialize)]
+struct CreateLocalRouteRequest {
+    #[serde(default)]
+    route_id: Option<Uuid>,
+    service_name: String,
+    endpoint: String,
+    #[serde(default)]
+    capabilities: Vec<String>,
+    #[serde(default = "empty_json_object")]
+    constraints: Value,
+    #[serde(default)]
+    ttl_secs: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RouteResolveQuery {
+    service_name: String,
+}
+
+fn empty_json_object() -> Value {
+    Value::Object(Default::default())
+}
+
+#[derive(Debug, Deserialize)]
 struct SetPeerStatusRequest {
     status: ai_core::peer::PeerStatus,
 }
@@ -714,6 +741,139 @@ async fn get_peer_session(
     Ok(Json(session))
 }
 
+async fn create_local_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CreateLocalRouteRequest>,
+) -> Result<(StatusCode, Json<SignedRouteAnnouncement>), (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    let local_id = state.node_id.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_ID must be configured before publishing local routes",
+        )
+    })?;
+    let signer = state.local_signer.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_PRIVATE_KEY_PATH must be configured before publishing local routes",
+        )
+    })?;
+    let endpoint = Url::parse(&request.endpoint)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "route endpoint must be a valid HTTPS URL"))?;
+    if endpoint.scheme() != "https" || endpoint.host_str().is_none() {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "route endpoint must be an HTTPS URL with a host",
+        ));
+    }
+    let ttl_secs = request.ttl_secs.unwrap_or(3600);
+    if !(1..=MAX_ROUTE_TTL_SECS).contains(&ttl_secs) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "ttl_secs must be between 1 and 86400",
+        ));
+    }
+    let timestamp = now();
+    let route_id = request.route_id.unwrap_or_else(Uuid::new_v4);
+    let sequence = state
+        .route_store
+        .latest_sequence(route_id, local_id)
+        .map_err(internal_error)?
+        .map(|value| value.checked_add(1))
+        .unwrap_or(Some(1))
+        .ok_or_else(|| error(StatusCode::CONFLICT, "route sequence is exhausted"))?;
+    let announcement = RouteAnnouncement {
+        route_id,
+        service_name: request.service_name,
+        endpoint: request.endpoint,
+        capabilities: request.capabilities,
+        constraints: request.constraints,
+        origin_id: local_id.to_string(),
+        origin_signature_algorithm: signer.algorithm().to_string(),
+        origin_public_key: signer.public_key_hex().map_err(internal_error)?,
+        sequence,
+        issued_at: timestamp,
+        expires_at: timestamp.saturating_add(ttl_secs),
+    };
+    let signed = SignedRouteAnnouncement::sign_with(announcement, signer)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    signed
+        .validate_at(timestamp)
+        .map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?;
+    let update = state
+        .route_store
+        .apply_announcement(&signed, timestamp)
+        .map_err(|message| error(StatusCode::CONFLICT, message))?;
+    let status = match update {
+        route_table::RouteUpdate::Inserted => StatusCode::CREATED,
+        route_table::RouteUpdate::Updated => StatusCode::OK,
+        route_table::RouteUpdate::Withdrawn => StatusCode::CONFLICT,
+    };
+    Ok((status, Json(signed)))
+}
+
+async fn withdraw_local_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(route_id): Path<Uuid>,
+) -> Result<Json<SignedRouteWithdrawal>, (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    let local_id = state.node_id.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_ID must be configured before withdrawing local routes",
+        )
+    })?;
+    let signer = state.local_signer.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_PRIVATE_KEY_PATH must be configured before withdrawing local routes",
+        )
+    })?;
+    let current = state
+        .route_store
+        .candidates_for_origin(route_id, local_id)
+        .map_err(internal_error)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "active local route not found"))?;
+    let timestamp = now();
+    let sequence = current
+        .announcement
+        .sequence
+        .checked_add(1)
+        .ok_or_else(|| error(StatusCode::CONFLICT, "route sequence is exhausted"))?;
+    let withdrawal = RouteWithdrawal {
+        route_id,
+        service_name: current.announcement.service_name,
+        origin_id: local_id.to_string(),
+        origin_signature_algorithm: signer.algorithm().to_string(),
+        origin_public_key: signer.public_key_hex().map_err(internal_error)?,
+        sequence,
+        withdrawn_at: timestamp,
+    };
+    let signed = SignedRouteWithdrawal::sign_with(withdrawal, signer)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    state
+        .route_store
+        .apply_withdrawal(&signed, timestamp)
+        .map_err(|message| error(StatusCode::CONFLICT, message))?;
+    Ok(Json(signed))
+}
+
+async fn resolve_routes(
+    State(state): State<AppState>,
+    Query(query): Query<RouteResolveQuery>,
+) -> Result<Json<Vec<SignedRouteAnnouncement>>, (StatusCode, Json<ErrorResponse>)> {
+    if query.service_name.trim().is_empty() {
+        return Err(error(StatusCode::BAD_REQUEST, "service_name must not be empty"));
+    }
+    state
+        .route_store
+        .candidates(&query.service_name, now())
+        .map(Json)
+        .map_err(internal_error)
+}
+
 async fn set_peer_status(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -759,6 +919,9 @@ fn app(state: AppState) -> Router {
         .route("/v1/registry/{id}/revoke", post(revoke))
         .route("/v1/resolve", get(resolve_by_name))
         .route("/v1/discover", get(discover))
+        .route("/v1/routes/resolve", get(resolve_routes))
+        .route("/v1/admin/routes", post(create_local_route))
+        .route("/v1/admin/routes/{route_id}/withdraw", post(withdraw_local_route))
         .route("/v1/admin/peers", get(list_peers).post(create_peer))
         .route("/v1/admin/peers/{peer_id}/status", put(set_peer_status))
         .route("/v1/peer/session/challenge", post(issue_peer_challenge))
