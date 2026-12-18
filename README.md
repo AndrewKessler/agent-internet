@@ -121,8 +121,10 @@ M2 deployment assets and the verified Contabo deployment record are in [deploy/R
 
 ## M3 federated routing
 
-M3 is the next protocol milestone. It will connect independently operated Agent Internet nodes through configured peer relationships and signed route exchange. The intended capabilities include route announcements, authenticated withdrawals, multi-hop propagation, multiple candidate routes, local routing policy, and federated service resolution.
+M3 extends the registry toward a federation of independently operated Agent Internet nodes. Current implementation includes algorithm-agile signed route announcements and withdrawals, multi-candidate route state, forwarding-chain verification, peer lifecycle and permissions, persistent peer and route stores, mutual application-signature challenge-response, and an initial operator peer-management API.
 
-The M3 work establishes signed route announcements, withdrawals, in-memory candidate routes, and forwarding-chain verification. The membership, peer trust, neighbour-selection, and bounded routing-state design is now documented in [the M3 federated routing design](docs/m3-federated-routing.md) and [the membership and routing-state design](docs/m3-membership-and-routing-state.md). The M3 protocol and implementation are not yet complete.
+The M3 protocol is not complete. The remaining work includes transport-bound peer authentication, outbound peer transport, enforced route-import policy and quotas, bounded neighbour management, incremental route exchange, federated resolution, and multi-node integration tests. See the [M3 federated routing design](docs/m3-federated-routing.md) and [membership and bounded routing-state design](docs/m3-membership-and-routing-state.md).
 
-Semantic search, post-quantum signature migration, Lineage notarisation, payments, and full BGP interoperability remain outside M3.
+M3.1 has implemented the TLS transport foundation: TLS 1.3 with hybrid-only X25519MLKEM768 key exchange, exporter-bound peer challenge-response, bounded handshake framing, and an outbound peer client. The inbound listener is not yet wired into server startup, and authenticated channels are not yet connected to route exchange. This work is not deployed. See [M3.1 hybrid peer transport](docs/m3.1-hybrid-peer-transport.md) for implementation status and remaining acceptance criteria.
+
+Semantic search, Lineage notarisation, payments, and full BGP interoperability remain outside M3.

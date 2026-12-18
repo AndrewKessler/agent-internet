@@ -1,5 +1,6 @@
 mod peer_sessions;
 mod peer_store;
+mod peer_transport;
 mod route_store;
 
 use ai_core::HealthResponse;
