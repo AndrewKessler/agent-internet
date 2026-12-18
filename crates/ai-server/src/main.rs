@@ -3,6 +3,7 @@ mod neighbour_store;
 mod peer_sessions;
 mod peer_store;
 mod peer_transport;
+mod peer_wire;
 mod route_exchange;
 mod route_store;
 
