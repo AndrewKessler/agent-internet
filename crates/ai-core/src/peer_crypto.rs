@@ -131,20 +131,24 @@ impl PeerSignatureProvider for MlDsa65Provider {
     }
 
     fn public_key(&self, secret: &[u8]) -> Result<Vec<u8>, String> {
-        let seed: [u8; 32] = secret
+        let mut seed_bytes: [u8; 32] = secret
             .try_into()
             .map_err(|_| "ML-DSA-65 private seed must be exactly 32 bytes".to_string())?;
-        let seed = B32::from(seed);
+        let mut seed = B32::from(seed_bytes);
+        seed_bytes.zeroize();
         let signing_key = MlDsaSigningKey::<MlDsa65>::from_seed(&seed);
+        seed.as_mut_slice().zeroize();
         Ok(signing_key.verifying_key().encode().as_slice().to_vec())
     }
 
     fn sign(&self, secret: &[u8], message: &[u8]) -> Result<Vec<u8>, String> {
-        let seed: [u8; 32] = secret
+        let mut seed_bytes: [u8; 32] = secret
             .try_into()
             .map_err(|_| "ML-DSA-65 private seed must be exactly 32 bytes".to_string())?;
-        let seed = B32::from(seed);
+        let mut seed = B32::from(seed_bytes);
+        seed_bytes.zeroize();
         let signing_key = MlDsaSigningKey::<MlDsa65>::from_seed(&seed);
+        seed.as_mut_slice().zeroize();
         let signature = MlDsaSigner::try_sign(&signing_key, message)
             .map_err(|_| "ML-DSA-65 signing failed".to_string())?;
         Ok(signature.encode().as_slice().to_vec())
