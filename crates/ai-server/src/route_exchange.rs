@@ -108,7 +108,10 @@ pub fn build_export_batch(
                 stored.truncate(MAX_ROUTE_ITEMS_PER_BATCH);
                 let next = if has_more {
                     Some(RouteExchangeCursor::Announcements(offset + stored.len()))
-                } else if !route_store.local_withdrawals(local_peer_id, 1, 0)?.is_empty() {
+                } else if !route_store
+                    .local_withdrawals(local_peer_id, 1, 0)?
+                    .is_empty()
+                {
                     Some(RouteExchangeCursor::Withdrawals(0))
                 } else {
                     None
@@ -560,7 +563,9 @@ mod tests {
         assert_eq!(first.announcements.len(), MAX_ROUTE_ITEMS_PER_BATCH);
         assert_eq!(
             first.next_cursor,
-            Some(RouteExchangeCursor::Announcements(MAX_ROUTE_ITEMS_PER_BATCH))
+            Some(RouteExchangeCursor::Announcements(
+                MAX_ROUTE_ITEMS_PER_BATCH
+            ))
         );
 
         let second = build_export_batch(
