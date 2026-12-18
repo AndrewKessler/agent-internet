@@ -683,7 +683,6 @@ fn unix_now_ms() -> i64 {
         .as_millis() as i64
 }
 
-
 #[cfg(test)]
 mod network_tests {
     use super::*;
@@ -702,14 +701,13 @@ mod network_tests {
         routing::{RouteAnnouncement, SignedRouteAnnouncement},
     };
     use rcgen::generate_simple_self_signed;
-    use rustls::{
-        ClientConfig, RootCertStore, ServerConfig,
-        pki_types::PrivateKeyDer,
+    use rustls::{ClientConfig, RootCertStore, ServerConfig, pki_types::PrivateKeyDer};
+    use std::{
+        sync::Arc,
+        time::{SystemTime, UNIX_EPOCH},
     };
-    use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
     use tempfile::tempdir;
     use tokio::net::TcpListener;
-    use tokio_rustls::TlsAcceptor;
     use uuid::Uuid;
 
     fn now_secs() -> i64 {
@@ -719,11 +717,7 @@ mod network_tests {
             .as_secs() as i64
     }
 
-    fn peer_record(
-        peer_id: &str,
-        key: &PeerSigningKey,
-        endpoint: String,
-    ) -> PeerRecord {
+    fn peer_record(peer_id: &str, key: &PeerSigningKey, endpoint: String) -> PeerRecord {
         PeerRecord {
             peer_id: peer_id.into(),
             signature_algorithm: key.algorithm().into(),
@@ -740,8 +734,7 @@ mod network_tests {
     fn test_tls_configs() -> (Arc<ServerConfig>, Arc<ClientConfig>) {
         let certified = generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let certificate = certified.cert.der().clone();
-        let private_key =
-            PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
+        let private_key = PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
 
         let server = ServerConfig::builder_with_provider(hybrid_crypto_provider())
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -768,12 +761,10 @@ mod network_tests {
         let directory = tempdir().unwrap();
         let now = now_secs();
         let registry = Arc::new(PeerCryptoRegistry::with_ed25519());
-        let signer_a = Arc::new(
-            PeerSigningKey::from_secret(&registry, "ed25519", vec![0x41; 32]).unwrap(),
-        );
-        let signer_b = Arc::new(
-            PeerSigningKey::from_secret(&registry, "ed25519", vec![0x42; 32]).unwrap(),
-        );
+        let signer_a =
+            Arc::new(PeerSigningKey::from_secret(&registry, "ed25519", vec![0x41; 32]).unwrap());
+        let signer_b =
+            Arc::new(PeerSigningKey::from_secret(&registry, "ed25519", vec![0x42; 32]).unwrap());
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let peer_address = listener.local_addr().unwrap();
@@ -782,35 +773,31 @@ mod network_tests {
             &signer_b,
             format!("https://localhost:{}", peer_address.port()),
         );
-        let peer_a = peer_record(
-            "node-a",
-            &signer_a,
-            "https://localhost:1".into(),
-        );
+        let peer_a = peer_record("node-a", &signer_a, "https://localhost:1".into());
 
-        let peer_store_a = Arc::new(
-            PeerStore::open(&directory.path().join("node-a-peers.sqlite3")).unwrap(),
-        );
-        let peer_store_b = Arc::new(
-            PeerStore::open(&directory.path().join("node-b-peers.sqlite3")).unwrap(),
-        );
+        let peer_store_a =
+            Arc::new(PeerStore::open(&directory.path().join("node-a-peers.sqlite3")).unwrap());
+        let peer_store_b =
+            Arc::new(PeerStore::open(&directory.path().join("node-b-peers.sqlite3")).unwrap());
         peer_store_a.insert(&peer_b).unwrap();
         peer_store_b.insert(&peer_a).unwrap();
 
-        let route_store_a = Arc::new(
-            RouteStore::open(&directory.path().join("node-a-routes.sqlite3")).unwrap(),
-        );
-        let route_store_b = Arc::new(
-            RouteStore::open(&directory.path().join("node-b-routes.sqlite3")).unwrap(),
-        );
+        let route_store_a =
+            Arc::new(RouteStore::open(&directory.path().join("node-a-routes.sqlite3")).unwrap());
+        let route_store_b =
+            Arc::new(RouteStore::open(&directory.path().join("node-b-routes.sqlite3")).unwrap());
         let neighbour_store_a = Arc::new(
             NeighbourStore::open(&directory.path().join("node-a-neighbours.sqlite3")).unwrap(),
         );
         let neighbour_store_b = Arc::new(
             NeighbourStore::open(&directory.path().join("node-b-neighbours.sqlite3")).unwrap(),
         );
-        neighbour_store_a.refresh(std::slice::from_ref(&peer_b), "node-a", now).unwrap();
-        neighbour_store_b.refresh(std::slice::from_ref(&peer_a), "node-b", now).unwrap();
+        neighbour_store_a
+            .refresh(std::slice::from_ref(&peer_b), "node-a", now)
+            .unwrap();
+        neighbour_store_b
+            .refresh(std::slice::from_ref(&peer_a), "node-b", now)
+            .unwrap();
 
         let announcement = RouteAnnouncement {
             route_id: Uuid::new_v4(),
@@ -847,12 +834,10 @@ mod network_tests {
         let server_sessions = sessions_b.clone();
         let server_coordinator = coordinator_b.clone();
 
+        let server_client_config = client_config.clone();
         let server_task = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
-            let tls = tls_acceptor(server_config)
-                .accept(socket)
-                .await
-                .unwrap();
+            let tls = tls_acceptor(server_config).accept(socket).await.unwrap();
             let channel = respond_peer_handshake(
                 tls,
                 "node-b",
@@ -872,7 +857,7 @@ mod network_tests {
                 server_signer,
                 server_neighbour_store,
                 server_sessions,
-                Some(client_config.clone()),
+                Some(server_client_config),
                 server_coordinator,
             )
             .await
@@ -912,9 +897,6 @@ mod network_tests {
             .candidate_envelopes("weather.lookup", now_secs())
             .unwrap();
         assert_eq!(imported.len(), 1);
-        assert_eq!(
-            imported[0].announcement.announcement.origin_id,
-            "node-b"
-        );
+        assert_eq!(imported[0].announcement.announcement.origin_id, "node-b");
     }
 }
