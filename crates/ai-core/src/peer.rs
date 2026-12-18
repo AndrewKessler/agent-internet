@@ -1,4 +1,5 @@
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::SigningKey;
+use crate::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
@@ -37,6 +38,8 @@ impl Default for PeerPermissions {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PeerRecord {
     pub peer_id: String,
+    #[serde(default = "default_signature_algorithm")]
+    pub signature_algorithm: String,
     pub public_key: String,
     pub endpoint: String,
     pub status: PeerStatus,
@@ -46,6 +49,8 @@ pub struct PeerRecord {
     pub updated_at: i64,
 }
 
+fn default_signature_algorithm() -> String { "ed25519".into() }
+
 impl PeerRecord {
     pub fn validate(&self) -> Result<(), String> {
         if self.peer_id.trim().is_empty() || self.peer_id.len() > 128 {
@@ -54,12 +59,15 @@ impl PeerRecord {
         if self.endpoint.trim().is_empty() || self.endpoint.len() > 2048 {
             return Err("peer endpoint must contain 1 to 2048 characters".into());
         }
+        if self.signature_algorithm != "ed25519" {
+            return Err(format!("unsupported peer signature algorithm: {}", self.signature_algorithm));
+        }
         let key = hex::decode(&self.public_key)
             .map_err(|_| "peer public key must be hexadecimal".to_string())?;
         let key: [u8; 32] = key
             .try_into()
-            .map_err(|_| "peer public key must be exactly 32 bytes".to_string())?;
-        VerifyingKey::from_bytes(&key)
+            .map_err(|_| "Ed25519 public key must be exactly 32 bytes".to_string())?;
+        ed25519_dalek::VerifyingKey::from_bytes(&key)
             .map_err(|_| "peer public key is not a valid Ed25519 key".to_string())?;
         if self.max_imported_routes == 0 {
             return Err("max_imported_routes must be greater than zero".into());
@@ -166,6 +174,9 @@ impl PeerRegistry {
 pub struct PeerChallenge {
     pub challenge_id: Uuid,
     pub challenger_id: String,
+    pub challenger_algorithm: String,
+    pub challenger_public_key: String,
+    pub challenger_signature: String,
     pub peer_id: String,
     pub nonce: String,
     pub protocol_version: u16,
@@ -177,7 +188,9 @@ pub struct PeerChallenge {
 pub struct PeerProof {
     pub challenge_id: Uuid,
     pub challenger_id: String,
+    pub challenger_signature: String,
     pub peer_id: String,
+    pub signature_algorithm: String,
     pub public_key: String,
     pub nonce: String,
     pub protocol_version: u16,
@@ -187,11 +200,27 @@ pub struct PeerProof {
 }
 
 #[derive(Serialize)]
+struct PeerChallengePayload<'a> {
+    domain: &'static str,
+    challenge_id: Uuid,
+    challenger_id: &'a str,
+    challenger_algorithm: &'a str,
+    challenger_public_key: &'a str,
+    peer_id: &'a str,
+    nonce: &'a str,
+    protocol_version: u16,
+    issued_at: i64,
+    expires_at: i64,
+}
+
+#[derive(Serialize)]
 struct PeerProofPayload<'a> {
     domain: &'static str,
     challenge_id: Uuid,
     challenger_id: &'a str,
+    challenger_signature: &'a str,
     peer_id: &'a str,
+    signature_algorithm: &'a str,
     public_key: &'a str,
     nonce: &'a str,
     protocol_version: u16,
@@ -199,35 +228,92 @@ struct PeerProofPayload<'a> {
     expires_at: i64,
 }
 
+impl PeerChallenge {
+    fn signing_bytes(&self) -> Result<Vec<u8>, String> {
+        serde_jcs::to_vec(&PeerChallengePayload {
+            domain: "agent-internet-peer-challenge-v2",
+            challenge_id: self.challenge_id,
+            challenger_id: &self.challenger_id,
+            challenger_algorithm: &self.challenger_algorithm,
+            challenger_public_key: &self.challenger_public_key,
+            peer_id: &self.peer_id,
+            nonce: &self.nonce,
+            protocol_version: self.protocol_version,
+            issued_at: self.issued_at,
+            expires_at: self.expires_at,
+        })
+        .map_err(|error| format!("could not canonicalize peer challenge: {error}"))
+    }
+
+    pub fn verify_issuer(
+        &self,
+        configured_peer: &PeerRecord,
+        registry: &PeerCryptoRegistry,
+    ) -> Result<(), String> {
+        if configured_peer.peer_id != self.challenger_id
+            || configured_peer.signature_algorithm != self.challenger_algorithm
+            || configured_peer.public_key != self.challenger_public_key
+            || configured_peer.status != PeerStatus::Approved
+        {
+            return Err("challenge issuer does not match an approved configured peer".into());
+        }
+        let provider = registry.provider(&self.challenger_algorithm)?;
+        let bytes = self.signing_bytes()?;
+        let signature = hex::decode(&self.challenger_signature)
+            .map_err(|_| "challenge signature must be hexadecimal".to_string())?;
+        let public_key = hex::decode(&self.challenger_public_key)
+            .map_err(|_| "challenge public key must be hexadecimal".to_string())?;
+        provider.verify(&public_key, &bytes, &signature)
+    }
+}
+
 impl PeerProof {
-    /// Create a proof of possession for the peer named in the challenge.
-    pub fn sign(challenge: &PeerChallenge, key: &SigningKey) -> Result<Self, String> {
-        let public_key = hex::encode(key.verifying_key().to_bytes());
-        let payload = PeerProofPayload {
-            domain: "agent-internet-peer-auth-v1",
-            challenge_id: challenge.challenge_id,
-            challenger_id: &challenge.challenger_id,
-            peer_id: &challenge.peer_id,
-            public_key: &public_key,
-            nonce: &challenge.nonce,
-            protocol_version: challenge.protocol_version,
-            issued_at: challenge.issued_at,
-            expires_at: challenge.expires_at,
-        };
-        let bytes = serde_jcs::to_vec(&payload)
-            .map_err(|error| format!("could not canonicalize peer proof: {error}"))?;
-        let signature = key.sign(&bytes);
-        Ok(Self {
+    pub fn sign_with(
+        challenge: &PeerChallenge,
+        key: &PeerSigningKey,
+    ) -> Result<Self, String> {
+        let public_key = key.public_key_hex()?;
+        let mut proof = Self {
             challenge_id: challenge.challenge_id,
             challenger_id: challenge.challenger_id.clone(),
+            challenger_signature: challenge.challenger_signature.clone(),
             peer_id: challenge.peer_id.clone(),
+            signature_algorithm: key.algorithm().to_string(),
             public_key,
             nonce: challenge.nonce.clone(),
             protocol_version: challenge.protocol_version,
             issued_at: challenge.issued_at,
             expires_at: challenge.expires_at,
-            signature: hex::encode(signature.to_bytes()),
-        })
+            signature: String::new(),
+        };
+        let payload = PeerProofPayload {
+            domain: "agent-internet-peer-proof-v2",
+            challenge_id: proof.challenge_id,
+            challenger_id: &proof.challenger_id,
+            challenger_signature: &proof.challenger_signature,
+            peer_id: &proof.peer_id,
+            signature_algorithm: &proof.signature_algorithm,
+            public_key: &proof.public_key,
+            nonce: &proof.nonce,
+            protocol_version: proof.protocol_version,
+            issued_at: proof.issued_at,
+            expires_at: proof.expires_at,
+        };
+        let bytes = serde_jcs::to_vec(&payload)
+            .map_err(|error| format!("could not canonicalize peer proof: {error}"))?;
+        proof.signature = key.sign_hex(&bytes)?;
+        Ok(proof)
+    }
+
+    /// Compatibility helper for callers using the original Ed25519 key type.
+    pub fn sign(challenge: &PeerChallenge, key: &SigningKey) -> Result<Self, String> {
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let signer = PeerSigningKey::from_secret(
+            &registry,
+            "ed25519",
+            key.to_bytes().to_vec(),
+        )?;
+        Self::sign_with(challenge, &signer)
     }
 }
 
@@ -246,6 +332,7 @@ impl PeerAuthenticator {
     pub fn issue_challenge(
         &mut self,
         challenger_id: &str,
+        challenger_signer: &PeerSigningKey,
         peer: &PeerRecord,
         now: i64,
     ) -> Result<PeerChallenge, String> {
@@ -259,32 +346,57 @@ impl PeerAuthenticator {
         if challenger_id.trim().is_empty() || challenger_id.len() > 128 {
             return Err("challenger_id must contain 1 to 128 characters".into());
         }
-        self.pending
-            .retain(|_, challenge| challenge.expires_at > now);
+        self.pending.retain(|_, challenge| challenge.expires_at > now);
         if self.pending.len() >= MAX_PENDING_PEER_CHALLENGES {
             return Err("too many pending peer challenges".into());
         }
 
         let mut nonce = Uuid::new_v4().as_bytes().to_vec();
         nonce.extend_from_slice(Uuid::new_v4().as_bytes());
-        let challenge = PeerChallenge {
+        let mut challenge = PeerChallenge {
             challenge_id: Uuid::new_v4(),
             challenger_id: challenger_id.to_string(),
+            challenger_algorithm: challenger_signer.algorithm().to_string(),
+            challenger_public_key: challenger_signer.public_key_hex()?,
+            challenger_signature: String::new(),
             peer_id: peer.peer_id.clone(),
             nonce: hex::encode(nonce),
             protocol_version: PEER_PROTOCOL_VERSION,
             issued_at: now,
             expires_at: now.saturating_add(PEER_CHALLENGE_TTL_SECS),
         };
-        self.pending
-            .insert(challenge.challenge_id, challenge.clone());
+        let bytes = challenge.signing_bytes()?;
+        challenge.challenger_signature = challenger_signer.sign_hex(&bytes)?;
+        self.pending.insert(challenge.challenge_id, challenge.clone());
         Ok(challenge)
+    }
+
+    pub fn respond_to_challenge(
+        challenge: &PeerChallenge,
+        local_peer_id: &str,
+        local_signer: &PeerSigningKey,
+        challenger_record: &PeerRecord,
+        registry: &PeerCryptoRegistry,
+        now: i64,
+    ) -> Result<PeerProof, String> {
+        if challenge.peer_id != local_peer_id {
+            return Err("challenge is addressed to a different peer identity".into());
+        }
+        if now < challenge.issued_at || now >= challenge.expires_at {
+            return Err("peer challenge is not currently valid".into());
+        }
+        if challenge.expires_at.saturating_sub(challenge.issued_at) != PEER_CHALLENGE_TTL_SECS {
+            return Err("peer challenge lifetime is invalid".into());
+        }
+        challenge.verify_issuer(challenger_record, registry)?;
+        PeerProof::sign_with(challenge, local_signer)
     }
 
     pub fn verify_response(
         &mut self,
         proof: &PeerProof,
         peer: &PeerRecord,
+        registry: &PeerCryptoRegistry,
         now: i64,
     ) -> Result<(), String> {
         let challenge = self
@@ -298,11 +410,14 @@ impl PeerAuthenticator {
         if proof.peer_id != peer.peer_id || challenge.peer_id != peer.peer_id {
             return Err("peer identity does not match the configured peer".into());
         }
-        if proof.public_key != peer.public_key {
-            return Err("peer proof key does not match the configured public key".into());
+        if proof.public_key != peer.public_key
+            || proof.signature_algorithm != peer.signature_algorithm
+        {
+            return Err("peer proof key or algorithm does not match the configured identity".into());
         }
         if proof.challenge_id != challenge.challenge_id
             || proof.challenger_id != challenge.challenger_id
+            || proof.challenger_signature != challenge.challenger_signature
             || proof.peer_id != challenge.peer_id
             || proof.nonce != challenge.nonce
             || proof.protocol_version != challenge.protocol_version
@@ -317,28 +432,14 @@ impl PeerAuthenticator {
         if now >= challenge.expires_at {
             return Err("peer challenge has expired".into());
         }
-        if challenge.expires_at.saturating_sub(challenge.issued_at) != PEER_CHALLENGE_TTL_SECS {
-            return Err("peer challenge lifetime is invalid".into());
-        }
-
-        let key_bytes = hex::decode(&proof.public_key)
-            .map_err(|_| "peer public key must be hexadecimal".to_string())?;
-        let key_bytes: [u8; 32] = key_bytes
-            .try_into()
-            .map_err(|_| "peer public key must be exactly 32 bytes".to_string())?;
-        let key = VerifyingKey::from_bytes(&key_bytes)
-            .map_err(|_| "invalid Ed25519 peer public key".to_string())?;
-        let signature_bytes = hex::decode(&proof.signature)
-            .map_err(|_| "peer proof signature must be hexadecimal".to_string())?;
-        let signature_bytes: [u8; 64] = signature_bytes
-            .try_into()
-            .map_err(|_| "peer proof signature must be exactly 64 bytes".to_string())?;
-        let signature = Signature::from_bytes(&signature_bytes);
+        let provider = registry.provider(&proof.signature_algorithm)?;
         let payload = PeerProofPayload {
-            domain: "agent-internet-peer-auth-v1",
+            domain: "agent-internet-peer-proof-v2",
             challenge_id: proof.challenge_id,
             challenger_id: &proof.challenger_id,
+            challenger_signature: &proof.challenger_signature,
             peer_id: &proof.peer_id,
+            signature_algorithm: &proof.signature_algorithm,
             public_key: &proof.public_key,
             nonce: &proof.nonce,
             protocol_version: proof.protocol_version,
@@ -347,8 +448,11 @@ impl PeerAuthenticator {
         };
         let bytes = serde_jcs::to_vec(&payload)
             .map_err(|error| format!("could not canonicalize peer proof: {error}"))?;
-        key.verify(&bytes, &signature)
-            .map_err(|_| "peer proof signature verification failed".to_string())
+        let signature = hex::decode(&proof.signature)
+            .map_err(|_| "peer proof signature must be hexadecimal".to_string())?;
+        let public_key = hex::decode(&proof.public_key)
+            .map_err(|_| "peer public key must be hexadecimal".to_string())?;
+        provider.verify(&public_key, &bytes, &signature)
     }
 
     pub fn pending_count(&self) -> usize {
