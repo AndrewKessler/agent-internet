@@ -910,29 +910,40 @@ async fn resolve_routes(
 async fn resolve_routes_federated(
     State(state): State<AppState>,
     Query(query): Query<RouteResolveQuery>,
-) -> Result<Json<ai_core::federated_resolution::FederatedResolveResponse>, (StatusCode, Json<ErrorResponse>)> {
+) -> Result<
+    Json<ai_core::federated_resolution::FederatedResolveResponse>,
+    (StatusCode, Json<ErrorResponse>),
+> {
     if query.service_name.trim().is_empty() || query.service_name.len() > 253 {
         return Err(error(
             StatusCode::BAD_REQUEST,
             "service_name must contain 1 to 253 characters",
         ));
     }
-    let local_peer_id = state
-        .node_id
-        .as_deref()
-        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "federated resolution requires NODE_ID"))?;
-    let local_signer = state
-        .local_signer
-        .clone()
-        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "federated resolution requires NODE_PRIVATE_KEY_PATH"))?;
-    let client_config = state
-        .peer_client_config
-        .clone()
-        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "federated resolution requires PEER_TLS_TRUST_ROOTS_PATH"))?;
+    let local_peer_id = state.node_id.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "federated resolution requires NODE_ID",
+        )
+    })?;
+    let local_signer = state.local_signer.clone().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "federated resolution requires NODE_PRIVATE_KEY_PATH",
+        )
+    })?;
+    let client_config = state.peer_client_config.clone().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "federated resolution requires PEER_TLS_TRUST_ROOTS_PATH",
+        )
+    })?;
 
     crate::federated_peer::resolve_from_origin(
         query.service_name,
-        query.max_results.unwrap_or(ai_core::federated_resolution::MAX_FEDERATED_RESOLVE_RESULTS),
+        query
+            .max_results
+            .unwrap_or(ai_core::federated_resolution::MAX_FEDERATED_RESOLVE_RESULTS),
         local_peer_id,
         local_signer,
         state.peer_store,
@@ -1007,7 +1018,10 @@ fn app(state: AppState) -> Router {
         .route("/v1/resolve", get(resolve_by_name))
         .route("/v1/discover", get(discover))
         .route("/v1/routes/resolve", get(resolve_routes))
-        .route("/v1/routes/resolve/federated", get(resolve_routes_federated))
+        .route(
+            "/v1/routes/resolve/federated",
+            get(resolve_routes_federated),
+        )
         .route("/v1/admin/routes", post(create_local_route))
         .route(
             "/v1/admin/routes/{route_id}/withdraw",
