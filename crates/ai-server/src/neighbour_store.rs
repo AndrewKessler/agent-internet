@@ -64,7 +64,8 @@ impl NeighbourStore {
         let rows = statement
             .query_map([], row_to_neighbour)
             .map_err(|error| error.to_string())?;
-        rows.map(|row| row.map_err(|error| error.to_string())).collect()
+        rows.map(|row| row.map_err(|error| error.to_string()))
+            .collect()
     }
 
     pub fn deactivate(&self, peer_id: &str) -> Result<(), String> {
@@ -103,8 +104,8 @@ impl NeighbourStore {
                 |row| row.get(0),
             )
             .map_err(|error| error.to_string())?;
-        let active = current_active.unwrap_or(false)
-            || (active_count as usize) < MAX_ACTIVE_NEIGHBOURS;
+        let active =
+            current_active.unwrap_or(false) || (active_count as usize) < MAX_ACTIVE_NEIGHBOURS;
         transaction
             .execute(
                 "INSERT INTO peer_neighbours
@@ -145,11 +146,7 @@ impl NeighbourStore {
         let (was_active, previous_failures) = current.unwrap_or((0, 0));
         let failures = (previous_failures as u32).saturating_add(1);
         let active = was_active != 0 && failures < PEER_FAILURE_THRESHOLD;
-        let backoff = if active {
-            0
-        } else {
-            retry_backoff(failures)
-        };
+        let backoff = if active { 0 } else { retry_backoff(failures) };
         let next_attempt = now.saturating_add(backoff);
         let error_text: String = reason.chars().take(256).collect();
         transaction
@@ -306,11 +303,7 @@ fn retry_backoff(failures: u32) -> i64 {
 
 fn selection_score(local_peer_id: &str, peer_id: &str) -> u64 {
     let mut hash = 0xcbf29ce484222325_u64;
-    for byte in local_peer_id
-        .bytes()
-        .chain([0xff])
-        .chain(peer_id.bytes())
-    {
+    for byte in local_peer_id.bytes().chain([0xff]).chain(peer_id.bytes()) {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
@@ -349,7 +342,11 @@ mod tests {
 
         let first = store.refresh(&peers, "local-node", 100).unwrap();
         assert_eq!(first.len(), MAX_ACTIVE_NEIGHBOURS);
-        assert!(!first.iter().any(|id| id == "pending-node" || id == "local-node"));
+        assert!(
+            !first
+                .iter()
+                .any(|id| id == "pending-node" || id == "local-node")
+        );
         let second = store.refresh(&peers, "local-node", 101).unwrap();
         assert_eq!(first, second);
     }
@@ -359,7 +356,10 @@ mod tests {
         let directory = tempdir().unwrap();
         let store = NeighbourStore::open(&directory.path().join("liveness.sqlite3")).unwrap();
         let peers = vec![peer("node-a", PeerStatus::Approved)];
-        assert_eq!(store.refresh(&peers, "node-local", 100).unwrap(), vec!["node-a"]);
+        assert_eq!(
+            store.refresh(&peers, "node-local", 100).unwrap(),
+            vec!["node-a"]
+        );
         store.record_failure("node-a", 101, "timeout").unwrap();
         assert!(store.get("node-a").unwrap().unwrap().active);
         store.record_failure("node-a", 102, "timeout").unwrap();
@@ -368,7 +368,10 @@ mod tests {
         assert!(!failed.active);
         assert_eq!(failed.next_attempt_at, 108);
         assert!(store.refresh(&peers, "node-local", 107).unwrap().is_empty());
-        assert_eq!(store.refresh(&peers, "node-local", 108).unwrap(), vec!["node-a"]);
+        assert_eq!(
+            store.refresh(&peers, "node-local", 108).unwrap(),
+            vec!["node-a"]
+        );
     }
 
     #[test]
@@ -387,6 +390,11 @@ mod tests {
         store.deactivate("node-a").unwrap();
         assert!(!store.get("node-a").unwrap().unwrap().active);
         let revoked = vec![peer("node-a", PeerStatus::Revoked)];
-        assert!(store.refresh(&revoked, "node-local", 103).unwrap().is_empty());
+        assert!(
+            store
+                .refresh(&revoked, "node-local", 103)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
