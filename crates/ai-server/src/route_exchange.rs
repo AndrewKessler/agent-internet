@@ -265,10 +265,13 @@ pub fn apply_membership_gossip(
         };
         match result {
             Ok(()) => ack.accepted += 1,
-            Err(reason) => ack.rejected.push(crate::membership_store::RejectedMembershipCandidate {
-                index,
-                reason: truncate_reason(reason),
-            }),
+            Err(reason) => {
+                ack.rejected
+                    .push(crate::membership_store::RejectedMembershipCandidate {
+                        index,
+                        reason: truncate_reason(reason),
+                    })
+            }
         }
     }
     Ok(ack)
@@ -621,7 +624,9 @@ pub async fn run_peer_sync_loop(
                 match result {
                     Ok(ack) => {
                         cursors.insert(peer.peer_id.clone(), ack.next_cursor.clone());
-                        if let Err(error) = neighbour_store.record_success(&peer.peer_id, unix_now()) {
+                        if let Err(error) =
+                            neighbour_store.record_success(&peer.peer_id, unix_now())
+                        {
                             eprintln!(
                                 "Could not update neighbour success for {}: {error}",
                                 peer.peer_id
@@ -647,7 +652,6 @@ pub async fn run_peer_sync_loop(
                         eprintln!("Route sync with {} failed: {error}", peer.peer_id);
                     }
                 }
-    
             }
             if peer.permissions.membership_gossip {
                 if let Err(error) = sync_membership_with_peer(
@@ -769,17 +773,19 @@ mod tests {
             protocol_version: MEMBERSHIP_GOSSIP_PROTOCOL_VERSION,
             candidates: Vec::new(),
         };
-        assert!(apply_membership_gossip(
-            "node-a",
-            &request,
-            &peer_store,
-            &membership_store,
-            &registry,
-            "node-b",
-            1_800_000_000,
-        )
-        .unwrap_err()
-        .contains("not approved for membership gossip"));
+        assert!(
+            apply_membership_gossip(
+                "node-a",
+                &request,
+                &peer_store,
+                &membership_store,
+                &registry,
+                "node-b",
+                1_800_000_000,
+            )
+            .unwrap_err()
+            .contains("not approved for membership gossip")
+        );
     }
 
     #[test]
