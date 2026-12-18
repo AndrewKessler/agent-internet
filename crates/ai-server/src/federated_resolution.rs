@@ -1,6 +1,4 @@
-use ai_core::federated_resolution::{
-    FederatedResolveRequest, FederatedResolveResponse,
-};
+use ai_core::federated_resolution::{FederatedResolveRequest, FederatedResolveResponse};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
@@ -281,9 +279,7 @@ fn prune_expired(state: &mut State, now_ms: i64) {
     let expired_in_flight: Vec<Uuid> = state
         .in_flight
         .iter()
-        .filter_map(|(id, entry)| {
-            (entry.request.deadline_at_ms <= now_ms).then_some(*id)
-        })
+        .filter_map(|(id, entry)| (entry.request.deadline_at_ms <= now_ms).then_some(*id))
         .collect();
 
     for id in expired_in_flight {
@@ -317,13 +313,7 @@ mod tests {
     use ai_core::federated_resolution::FEDERATED_RESOLVE_PROTOCOL_VERSION;
 
     fn request(now_ms: i64) -> FederatedResolveRequest {
-        FederatedResolveRequest::new(
-            "weather.lookup".into(),
-            "node-a".into(),
-            now_ms,
-            10,
-        )
-        .unwrap()
+        FederatedResolveRequest::new("weather.lookup".into(), "node-a".into(), now_ms, 10).unwrap()
     }
 
     fn response(request: &FederatedResolveRequest) -> FederatedResolveResponse {
@@ -354,9 +344,7 @@ mod tests {
         };
 
         assert_eq!(coordinator.in_flight_count().unwrap(), 1);
-        leader
-            .complete(response(&request), unix_now_ms())
-            .unwrap();
+        leader.complete(response(&request), unix_now_ms()).unwrap();
 
         let result = waiter.wait().await.unwrap();
         assert_eq!(result.request_id, request.request_id);
@@ -435,7 +423,9 @@ mod tests {
         let request = request(now_ms);
 
         assert_eq!(
-            coordinator.begin(request.clone(), request.deadline_at_ms).err(),
+            coordinator
+                .begin(request.clone(), request.deadline_at_ms)
+                .err(),
             Some(CoordinatorError::Expired)
         );
     }
