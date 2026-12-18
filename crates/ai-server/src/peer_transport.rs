@@ -105,7 +105,7 @@ pub fn exporter_context(
 /// Derive channel-binding material from a completed live TLS connection.
 /// Both peers obtain the same output for the same directed peer identities.
 /// The returned bytes are keying material: callers must not log or expose them.
-trait TlsExporter {
+pub trait TlsExporter {
     fn derive_exporter(
         &self,
         context: &[u8],
@@ -193,7 +193,7 @@ pub async fn initiate_peer_handshake<S>(
     sessions: &PeerSessions,
     crypto_registry: &PeerCryptoRegistry,
     now: i64,
-) -> Result<AuthenticatedPeerChannel<S>, String>
+) -> Result<AuthenticatedPeerChannel<tokio_rustls::client::TlsStream<S>>, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -276,7 +276,7 @@ pub async fn respond_peer_handshake<S>(
     peer_store: &PeerStore,
     crypto_registry: &PeerCryptoRegistry,
     now: i64,
-) -> Result<AuthenticatedPeerChannel<S>, String>
+) -> Result<AuthenticatedPeerChannel<tokio_rustls::server::TlsStream<S>>, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
