@@ -133,6 +133,10 @@ Approved neighbours can exchange bounded peer-discovery hints when the local `me
 
 An operator can initiate a first-contact proof-of-possession check for an unexpired M4.2 candidate using `POST /v1/admin/membership/candidates/{peer_id}/verify`. The exchange uses the existing hybrid-only TLS transport and an algorithm-agile signed challenge bound to the live TLS exporter. A successful proof creates a `pending` peer record with all permissions disabled; it does not approve the peer, create a session or activate a neighbour. Operators configure only the required permissions before explicit approval. See [M4.3 verified peer join](docs/m4.3-verified-peer-join.md).
 
+## M4.4 peer lifecycle and resilience
+
+M4.4 separates peer trust, local neighbour selection and observed availability. Successful contact updates health statistics but cannot activate a peer; only local neighbour refresh can select approved, permissioned peers. The inbound listener records contact after mutual authentication and does not count a subsequent application-protocol rejection as a liveness failure. Persistent failure counters and bounded retry backoff remain in SQLite. See [M4.4 peer lifecycle and resilience](docs/m4.4-peer-lifecycle-resilience.md).
+
 ## M3 federated routing
 
 M3 extends the registry toward a federation of independently operated Agent Internet nodes. Current implementation includes algorithm-agile signed route announcements and withdrawals, multi-candidate route state, forwarding-chain verification, peer lifecycle and permissions, persistent peer and route stores, mutual application-signature challenge-response, and an initial operator peer-management API.
