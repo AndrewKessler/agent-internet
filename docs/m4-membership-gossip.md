@@ -14,7 +14,7 @@ Membership gossip is opt-in per configured peer. Set `permissions.membership_gos
 
 - Runs over the existing TLS 1.3 hybrid-only channel after mutual application-identity authentication.
 - Uses explicit `membership_gossip_request` and `membership_gossip_response` wire discriminators, protocol version 1.
-- A batch is limited to 16 candidates.
+- A batch is limited to 32 candidates, matching the maximum configured peer count.
 - Only locally configured, approved peer identities are advertised. Untrusted candidates are not relayed onward automatically.
 - Candidate hints contain peer ID, signature algorithm, public key and HTTPS endpoint; local permissions and approval state are never imported.
 - Candidate hints already present in local trusted peer configuration are ignored.
