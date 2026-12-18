@@ -215,6 +215,7 @@ impl RouteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
     use ai_core::routing::{
         RouteAnnouncement, RouteWithdrawal, SignedRouteAnnouncement, SignedRouteWithdrawal,
     };
@@ -259,6 +260,73 @@ mod tests {
             withdrawn_at: now,
         };
         SignedRouteWithdrawal::sign(value, key).unwrap()
+    }
+
+
+    #[test]
+    fn ml_dsa_route_signature_algorithm_persists_across_reopen() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pq-routes.sqlite3");
+        let now = 1_800_000_000;
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        let signer =
+            PeerSigningKey::from_secret(&registry, "ml-dsa-65", vec![0x71; 32]).unwrap();
+        let route = RouteAnnouncement {
+            route_id: Uuid::from_u128(71),
+            service_name: "pq.weather".into(),
+            endpoint: "https://pq-node.example.test/mcp".into(),
+            capabilities: vec!["weather".into()],
+            constraints: json!({}),
+            origin_id: "pq-node".into(),
+            origin_signature_algorithm: "ml-dsa-65".into(),
+            origin_public_key: signer.public_key_hex().unwrap(),
+            sequence: 1,
+            issued_at: now,
+            expires_at: now + 3600,
+        };
+        let signed = SignedRouteAnnouncement::sign_with(route, &signer).unwrap();
+
+        {
+            let store = RouteStore::open(&path).unwrap();
+            assert_eq!(
+                store.apply_announcement(&signed, now).unwrap(),
+                RouteUpdate::Inserted
+            );
+        }
+
+        let reopened = RouteStore::open(&path).unwrap();
+        let candidates = reopened.candidates("pq.weather", now).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(
+            candidates[0].announcement.origin_signature_algorithm,
+            "ml-dsa-65"
+        );
+        assert!(candidates[0].verify().is_ok());
+    }
+
+    #[test]
+    fn route_store_adds_algorithm_column_to_legacy_schema() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("legacy-routes.sqlite3");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE route_state (
+                route_id TEXT NOT NULL,
+                origin_id TEXT NOT NULL,
+                service_name TEXT NOT NULL,
+                origin_public_key TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                withdrawn INTEGER NOT NULL DEFAULT 0,
+                payload TEXT,
+                PRIMARY KEY (route_id, origin_id)
+            );",
+        )
+        .unwrap();
+        drop(db);
+
+        let store = RouteStore::open(&path).unwrap();
+        assert_eq!(store.retained_route_count().unwrap(), 0);
     }
 
     #[test]
