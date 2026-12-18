@@ -57,7 +57,7 @@ impl AppState {
             admin_token,
             node_id,
             None,
-            PeerCryptoRegistry::with_ed25519(),
+            PeerCryptoRegistry::with_builtin_providers(),
         )
     }
 
