@@ -215,6 +215,94 @@ struct PeerChallengePayload<'a> {
     expires_at: i64,
 }
 
+/// A peer proof additionally signed over TLS exporter material from the
+/// exact connection carrying the proof. The inner PeerProof still needs to
+/// pass the one-time challenge verifier.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelBoundPeerProof {
+    pub proof: PeerProof,
+    pub exporter_binding: String,
+    pub signature: String,
+}
+
+#[derive(Serialize)]
+struct ChannelBoundPeerProofPayload<'a> {
+    domain: &'static str,
+    proof: &'a PeerProof,
+    exporter_binding: &'a str,
+}
+
+impl ChannelBoundPeerProof {
+    pub fn sign(
+        proof: PeerProof,
+        exporter_binding: &[u8],
+        signer: &PeerSigningKey,
+    ) -> Result<Self, String> {
+        if proof.signature_algorithm != signer.algorithm()
+            || proof.public_key != signer.public_key_hex()?
+        {
+            return Err("channel-binding signer does not match peer proof identity".into());
+        }
+        if exporter_binding.len() != 32 {
+            return Err("TLS exporter binding must be exactly 32 bytes".into());
+        }
+        let mut bound = Self {
+            proof,
+            exporter_binding: hex::encode(exporter_binding),
+            signature: String::new(),
+        };
+        let bytes = bound.signing_bytes()?;
+        bound.signature = signer.sign_hex(&bytes)?;
+        Ok(bound)
+    }
+
+    fn signing_bytes(&self) -> Result<Vec<u8>, String> {
+        serde_jcs::to_vec(&ChannelBoundPeerProofPayload {
+            domain: "agent-internet-peer-channel-bound-proof-v1",
+            proof: &self.proof,
+            exporter_binding: &self.exporter_binding,
+        })
+        .map_err(|error| format!("could not canonicalize channel-bound proof: {error}"))
+    }
+
+    /// Verify that the signed proof belongs to the configured approved peer
+    /// and to the exporter binding of this live TLS connection.
+    pub fn verify(
+        &self,
+        peer: &PeerRecord,
+        registry: &PeerCryptoRegistry,
+        expected_exporter_binding: &[u8],
+    ) -> Result<(), String> {
+        if peer.status != PeerStatus::Approved
+            || peer.peer_id != self.proof.peer_id
+            || peer.signature_algorithm != self.proof.signature_algorithm
+            || peer.public_key != self.proof.public_key
+        {
+            return Err("channel-bound proof does not match an approved configured peer".into());
+        }
+        if expected_exporter_binding.len() != 32 {
+            return Err("expected TLS exporter binding must be exactly 32 bytes".into());
+        }
+        let supplied = hex::decode(&self.exporter_binding)
+            .map_err(|_| "channel exporter binding must be hexadecimal".to_string())?;
+        let difference = supplied
+            .iter()
+            .zip(expected_exporter_binding.iter())
+            .fold(supplied.len() ^ expected_exporter_binding.len(), |acc, (a, b)| {
+                acc | usize::from(a ^ b)
+            });
+        if difference != 0 {
+            return Err("peer proof is bound to a different TLS connection".into());
+        }
+        let provider = registry.provider(&peer.signature_algorithm)?;
+        let public_key = hex::decode(&peer.public_key)
+            .map_err(|_| "configured peer public key must be hexadecimal".to_string())?;
+        let signature = hex::decode(&self.signature)
+            .map_err(|_| "channel-bound proof signature must be hexadecimal".to_string())?;
+        provider.verify(&public_key, &self.signing_bytes()?, &signature)
+    }
+}
+
 #[derive(Serialize)]
 struct PeerProofPayload<'a> {
     domain: &'static str,
@@ -481,6 +569,44 @@ mod tests {
             created_at: 100,
             updated_at: 100,
         }
+    }
+
+    #[test]
+    fn channel_bound_proof_rejects_exporter_mismatch_and_tampering() {
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let signing = PeerSigningKey::from_secret(&registry, "ed25519", vec![91; 32]).unwrap();
+        let peer = PeerRecord {
+            peer_id: "node-b".into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: signing.public_key_hex().unwrap(),
+            endpoint: "https://node-b.example.test".into(),
+            status: PeerStatus::Approved,
+            permissions: PeerPermissions::default(),
+            max_imported_routes: 10,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let proof = PeerProof {
+            challenge_id: Uuid::new_v4(),
+            challenger_id: "node-a".into(),
+            challenger_signature: "00".into(),
+            peer_id: "node-b".into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: peer.public_key.clone(),
+            nonce: "01".into(),
+            protocol_version: PEER_PROTOCOL_VERSION,
+            issued_at: 10,
+            expires_at: 70,
+            signature: "00".into(),
+        };
+        let binding = [0x5a; 32];
+        let bound = ChannelBoundPeerProof::sign(proof, &binding, &signing).unwrap();
+        bound.verify(&peer, &registry, &binding).unwrap();
+        assert!(bound.verify(&peer, &registry, &[0x6b; 32]).is_err());
+
+        let mut tampered = bound.clone();
+        tampered.proof.peer_id = "node-c".into();
+        assert!(tampered.verify(&peer, &registry, &binding).is_err());
     }
 
     #[test]
