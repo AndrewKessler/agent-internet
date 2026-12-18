@@ -4,6 +4,7 @@ mod federated_resolution;
 mod join_verification;
 mod membership_store;
 mod neighbour_store;
+mod network_observability;
 mod peer_audit_store;
 mod peer_sessions;
 mod peer_store;
@@ -48,6 +49,7 @@ struct AppState {
     neighbour_store: Arc<neighbour_store::NeighbourStore>,
     membership_store: Arc<membership_store::MembershipStore>,
     peer_audit_store: Arc<peer_audit_store::PeerAuditStore>,
+    observability_store: Arc<network_observability::NetworkObservabilityStore>,
     federated_coordinator: Arc<federated_resolution::FederatedResolveCoordinator>,
     peer_client_config: Option<Arc<rustls::ClientConfig>>,
     peer_sessions: Arc<peer_sessions::PeerSessions>,
@@ -111,6 +113,7 @@ impl AppState {
         let neighbour_store = neighbour_store::NeighbourStore::open(path)?;
         let membership_store = membership_store::MembershipStore::open(path)?;
         let peer_audit_store = peer_audit_store::PeerAuditStore::open(path)?;
+        let observability_store = network_observability::NetworkObservabilityStore::open(path)?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             peer_store: Arc::new(peer_store),
@@ -118,6 +121,7 @@ impl AppState {
             neighbour_store: Arc::new(neighbour_store),
             membership_store: Arc::new(membership_store),
             peer_audit_store: Arc::new(peer_audit_store),
+            observability_store: Arc::new(observability_store),
             federated_coordinator: Arc::new(
                 federated_resolution::FederatedResolveCoordinator::new(),
             ),
@@ -538,6 +542,46 @@ struct PeerHealthRecord {
     neighbour: Option<neighbour_store::NeighbourRecord>,
 }
 
+#[derive(Debug, Serialize)]
+struct NetworkPeerTopology {
+    peer_id: String,
+    status: ai_core::peer::PeerStatus,
+    import_routes: bool,
+    export_routes: bool,
+    membership_gossip: bool,
+    neighbour: Option<neighbour_store::NeighbourRecord>,
+}
+
+#[derive(Debug, Serialize)]
+struct NetworkPeerCounts {
+    total: usize,
+    pending: usize,
+    approved: usize,
+    suspended: usize,
+    revoked: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct NetworkNeighbourCounts {
+    configured: usize,
+    active: usize,
+    inactive: usize,
+    with_recorded_failures: usize,
+    max_active: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct NetworkOverviewResponse {
+    /// This report describes only the local node's configured peers and stored routes.
+    perspective: &'static str,
+    local_peer_id: Option<String>,
+    observed_at: i64,
+    peers: NetworkPeerCounts,
+    neighbours: NetworkNeighbourCounts,
+    topology: Vec<NetworkPeerTopology>,
+    routes: network_observability::RouteMetrics,
+}
+
 #[derive(Debug, Deserialize)]
 struct SetPeerStatusRequest {
     status: ai_core::peer::PeerStatus,
@@ -616,6 +660,68 @@ async fn list_peer_health(
         health.push(PeerHealthRecord { peer, neighbour });
     }
     Ok(Json(health))
+}
+
+async fn network_overview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<NetworkOverviewResponse>, (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    let peers = state.peer_store.list().map_err(internal_error)?;
+    let neighbours = state.neighbour_store.list().map_err(internal_error)?;
+    let timestamp = now();
+    let mut counts = NetworkPeerCounts {
+        total: peers.len(),
+        pending: 0,
+        approved: 0,
+        suspended: 0,
+        revoked: 0,
+    };
+    let mut topology = Vec::with_capacity(peers.len());
+    for peer in peers {
+        match peer.status {
+            ai_core::peer::PeerStatus::Pending => counts.pending += 1,
+            ai_core::peer::PeerStatus::Approved => counts.approved += 1,
+            ai_core::peer::PeerStatus::Suspended => counts.suspended += 1,
+            ai_core::peer::PeerStatus::Revoked => counts.revoked += 1,
+        }
+        let neighbour = neighbours
+            .iter()
+            .find(|item| item.peer_id == peer.peer_id)
+            .cloned();
+        topology.push(NetworkPeerTopology {
+            peer_id: peer.peer_id,
+            status: peer.status,
+            import_routes: peer.permissions.import_routes,
+            export_routes: peer.permissions.export_routes,
+            membership_gossip: peer.permissions.membership_gossip,
+            neighbour,
+        });
+    }
+    let active = neighbours.iter().filter(|item| item.active).count();
+    let neighbour_counts = NetworkNeighbourCounts {
+        configured: neighbours.len(),
+        active,
+        inactive: neighbours.len().saturating_sub(active),
+        with_recorded_failures: neighbours
+            .iter()
+            .filter(|item| item.consecutive_failures > 0)
+            .count(),
+        max_active: neighbour_store::MAX_ACTIVE_NEIGHBOURS,
+    };
+    let routes = state
+        .observability_store
+        .route_metrics(timestamp)
+        .map_err(internal_error)?;
+    Ok(Json(NetworkOverviewResponse {
+        perspective: "local_node_only",
+        local_peer_id: state.node_id.clone(),
+        observed_at: timestamp,
+        peers: counts,
+        neighbours: neighbour_counts,
+        topology,
+        routes,
+    }))
 }
 
 async fn list_peer_audit(
@@ -1325,6 +1431,7 @@ fn app(state: AppState) -> Router {
         .route("/v1/admin/peers", get(list_peers).post(create_peer))
         .route("/v1/admin/neighbours", get(list_neighbours))
         .route("/v1/admin/peer-health", get(list_peer_health))
+        .route("/v1/admin/network/overview", get(network_overview))
         .route("/v1/admin/peer-audit", get(list_peer_audit))
         .route(
             "/v1/admin/neighbours/{peer_id}/retry",
@@ -1666,6 +1773,61 @@ mod tests {
 
         let (status, _) = send(router, "GET", "/v1/admin/peer-audit".into(), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn network_overview_is_authenticated_local_and_read_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("network-overview.sqlite3");
+        let token = "network-overview-admin-token-with-more-than-32-characters";
+        let state = AppState::open_with_admin_token(&path, Some(token.into())).unwrap();
+        let key = SigningKey::from_bytes(&[177u8; 32]);
+        let peer = ai_core::peer::PeerRecord {
+            peer_id: "node-pending".into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: hex::encode(key.verifying_key().to_bytes()),
+            endpoint: "https://node-pending.example.test".into(),
+            status: ai_core::peer::PeerStatus::Pending,
+            permissions: Default::default(),
+            max_imported_routes: 100,
+            created_at: 100,
+            updated_at: 100,
+        };
+        state.peer_store.insert(&peer).unwrap();
+        let router = app(state.clone());
+
+        let (status, _) = send(
+            router.clone(),
+            "GET",
+            "/v1/admin/network/overview".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, overview) = send_bearer(
+            router.clone(),
+            "GET",
+            "/v1/admin/network/overview".into(),
+            token,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(overview["perspective"], "local_node_only");
+        assert_eq!(overview["peers"]["total"], 1);
+        assert_eq!(overview["peers"]["pending"], 1);
+        assert_eq!(overview["peers"]["approved"], 0);
+        assert_eq!(overview["neighbours"]["active"], 0);
+        assert_eq!(
+            overview["neighbours"]["max_active"],
+            neighbour_store::MAX_ACTIVE_NEIGHBOURS
+        );
+        assert_eq!(overview["topology"][0]["peer_id"], "node-pending");
+        assert_eq!(overview["routes"]["active"], 0);
+
+        // A read-only report must not select or activate a neighbour.
+        assert!(state.neighbour_store.list().unwrap().is_empty());
     }
 
     #[tokio::test]
