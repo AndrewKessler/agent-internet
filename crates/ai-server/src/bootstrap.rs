@@ -49,7 +49,10 @@ pub fn load_bootstrap_peers(
     for peer in config.peers {
         peer.validate()?;
         if !ids.insert(peer.peer_id.clone()) {
-            return Err(format!("duplicate bootstrap peer identity: {}", peer.peer_id));
+            return Err(format!(
+                "duplicate bootstrap peer identity: {}",
+                peer.peer_id
+            ));
         }
         if peer.status != PeerStatus::Approved {
             return Err(format!(
@@ -117,17 +120,23 @@ mod tests {
     fn bootstrap_peers_load_idempotently_as_explicitly_approved_trust() {
         let directory = tempdir().unwrap();
         let path = directory.path().join("bootstrap.json");
-        let store = crate::peer_store::PeerStore::open(&directory.path().join("peers.sqlite3"))
-            .unwrap();
+        let store =
+            crate::peer_store::PeerStore::open(&directory.path().join("peers.sqlite3")).unwrap();
         let registry = PeerCryptoRegistry::with_ed25519();
         let peer = approved_peer("bootstrap-a", &SigningKey::from_bytes(&[42; 32]));
-        fs::write(&path, serde_json::to_vec(&serde_json::json!({"peers":[peer]})).unwrap())
-            .unwrap();
+        fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({"peers":[peer]})).unwrap(),
+        )
+        .unwrap();
 
         assert_eq!(load_bootstrap_peers(&path, &store, &registry).unwrap(), 1);
         assert_eq!(load_bootstrap_peers(&path, &store, &registry).unwrap(), 0);
         assert_eq!(store.list().unwrap().len(), 1);
-        assert_eq!(store.get("bootstrap-a").unwrap().unwrap().status, PeerStatus::Approved);
+        assert_eq!(
+            store.get("bootstrap-a").unwrap().unwrap().status,
+            PeerStatus::Approved
+        );
     }
 
     #[test]
@@ -146,16 +155,24 @@ mod tests {
         assert!(store.list().unwrap().is_empty());
 
         let approved = approved_peer("bootstrap-b", &key);
-        fs::write(&path, serde_json::to_vec(&serde_json::json!({"peers":[approved]})).unwrap())
-            .unwrap();
+        fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({"peers":[approved]})).unwrap(),
+        )
+        .unwrap();
         assert_eq!(load_bootstrap_peers(&path, &store, &registry).unwrap(), 1);
         store
             .set_status("bootstrap-b", PeerStatus::Suspended, 110)
             .unwrap();
-        assert!(load_bootstrap_peers(&path, &store, &registry)
-            .unwrap_err()
-            .contains("refusing to overwrite"));
-        assert_eq!(store.get("bootstrap-b").unwrap().unwrap().status, PeerStatus::Suspended);
+        assert!(
+            load_bootstrap_peers(&path, &store, &registry)
+                .unwrap_err()
+                .contains("refusing to overwrite")
+        );
+        assert_eq!(
+            store.get("bootstrap-b").unwrap().unwrap().status,
+            PeerStatus::Suspended
+        );
     }
 
     #[test]
@@ -172,16 +189,23 @@ mod tests {
             serde_json::to_vec(&serde_json::json!({"peers":[peer.clone(),peer]})).unwrap(),
         )
         .unwrap();
-        assert!(load_bootstrap_peers(&path, &store, &registry)
-            .unwrap_err()
-            .contains("duplicate"));
+        assert!(
+            load_bootstrap_peers(&path, &store, &registry)
+                .unwrap_err()
+                .contains("duplicate")
+        );
 
         let mut peer = approved_peer("bootstrap-c", &key);
         peer.endpoint = "http://bootstrap-c.example.test".into();
-        fs::write(&path, serde_json::to_vec(&serde_json::json!({"peers":[peer]})).unwrap())
-            .unwrap();
-        assert!(load_bootstrap_peers(&path, &store, &registry)
-            .unwrap_err()
-            .contains("HTTPS"));
+        fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({"peers":[peer]})).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            load_bootstrap_peers(&path, &store, &registry)
+                .unwrap_err()
+                .contains("HTTPS")
+        );
     }
 }
