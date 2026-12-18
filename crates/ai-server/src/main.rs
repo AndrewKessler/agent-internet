@@ -703,7 +703,7 @@ async fn network_overview(
         configured: neighbours.len(),
         active,
         inactive: neighbours.len().saturating_sub(active),
-        with_recent_failures: neighbours
+        with_recorded_failures: neighbours
             .iter()
             .filter(|item| item.consecutive_failures > 0)
             .count(),
