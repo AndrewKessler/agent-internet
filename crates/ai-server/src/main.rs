@@ -1,3 +1,4 @@
+mod bootstrap;
 mod federated_peer;
 mod federated_resolution;
 mod neighbour_store;
@@ -1078,6 +1079,16 @@ async fn main() {
         crypto_registry,
     )
     .expect("Failed to open registry database");
+
+    if let Ok(path) = env::var("BOOTSTRAP_PEERS_PATH") {
+        let added = bootstrap::load_bootstrap_peers(
+            FsPath::new(&path),
+            &state.peer_store,
+            &state.crypto_registry,
+        )
+        .expect("Could not load operator-pinned bootstrap peers");
+        println!("Loaded {added} new bootstrap peer(s) from {path}");
+    }
 
     let peer_client_config = env::var("PEER_TLS_TRUST_ROOTS_PATH").ok().map(|path| {
         peer_transport::load_client_config(FsPath::new(&path))
