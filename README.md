@@ -146,3 +146,8 @@ The M3 protocol is not complete. M3.1 implements hybrid TLS peer transport and e
 M3.1 implemented TLS 1.3 with hybrid-only X25519MLKEM768 key exchange and exporter-bound peer authentication. M3.2 added authenticated route exchange, advertiser provenance, import/export permissions, quotas, pagination, and local route publish/withdraw/resolve APIs. M3.3 adds a persistent local neighbour set, capped at eight active peers, with approved-only selection, authenticated exchange liveness, three-failure deactivation and bounded retry backoff. Peer listener and outbound sync remain disabled unless explicitly configured. Nothing has been deployed. See the [M3.1 transport design](docs/m3.1-hybrid-peer-transport.md), [M3.2 route exchange](docs/m3.2-authenticated-route-exchange.md), and [M3.3 neighbour management](docs/m3.3-neighbour-management.md).
 
 Semantic search, Lineage notarisation, payments, and full BGP interoperability remain outside M3.
+
+
+## M4.5 operational peer management
+
+M4.5 adds a combined operator peer-health view, explicit retry recovery for approved and permissioned peers, and a persistent bounded audit history of peer-management actions. Retry requests clear backoff but do not activate peers or initiate connections; the normal sync loop remains responsible for selection. See [M4.5 operational peer management](docs/m4.5-operational-peer-management.md).
