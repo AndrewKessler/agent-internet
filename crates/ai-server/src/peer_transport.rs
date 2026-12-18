@@ -3,11 +3,11 @@
 //! Peer transport uses TLS 1.3 with only X25519MLKEM768 enabled. Application
 //! identity remains authenticated separately by the configured peer signing key.
 
+use crate::{peer_sessions::PeerSessions, peer_store::PeerStore};
 use ai_core::peer::{
     ChannelBoundPeerProof, PeerAuthenticator, PeerChallenge, PeerRecord, PeerStatus,
 };
 use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
-use crate::{peer_sessions::PeerSessions, peer_store::PeerStore};
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
     crypto::{CryptoProvider, aws_lc_rs::kx_group},
@@ -20,7 +20,10 @@ use std::{
     path::Path,
     sync::Arc,
 };
-use tokio::{io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt}, time::{timeout, Duration}};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    time::{Duration, timeout},
+};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 pub const TLS_EXPORTER_LABEL: &[u8] = b"EXPORTER-Agent-Internet-Peer-Auth-v1";
@@ -368,31 +371,17 @@ mod tests {
 
         let (initiator, responder) = tokio::join!(
             initiate_peer_handshake(
-                client_tls,
-                "node-a",
-                &key_a,
-                &peer_b,
-                &sessions,
-                &registry,
-                10,
+                client_tls, "node-a", &key_a, &peer_b, &sessions, &registry, 10,
             ),
             respond_peer_handshake(
-                server_tls,
-                "node-b",
-                &key_b,
-                &peer_store,
-                &registry,
-                10,
+                server_tls, "node-b", &key_b, &peer_store, &registry, 10,
             )
         );
         let initiator = initiator.unwrap();
         let responder = responder.unwrap();
         assert_eq!(initiator.peer_id(), "node-b");
         assert_eq!(responder.peer_id(), "node-a");
-        assert_eq!(
-            initiator.exporter_binding(),
-            responder.exporter_binding()
-        );
+        assert_eq!(initiator.exporter_binding(), responder.exporter_binding());
     }
 
     #[tokio::test]
