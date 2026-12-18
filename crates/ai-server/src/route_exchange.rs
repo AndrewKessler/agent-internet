@@ -20,11 +20,10 @@ use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    net::{TcpListener, TcpStream},
+    net::TcpListener,
     sync::Semaphore,
     time::{Duration, interval},
 };
-use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 pub const ROUTE_EXCHANGE_PROTOCOL_VERSION: u16 = 1;
 pub const MAX_ROUTE_ITEMS_PER_BATCH: usize = 10;
