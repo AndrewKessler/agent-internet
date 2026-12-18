@@ -1,3 +1,4 @@
+pub mod federated_resolution;
 pub mod forwarding;
 pub mod peer;
 pub mod peer_crypto;

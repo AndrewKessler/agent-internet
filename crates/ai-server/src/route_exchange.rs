@@ -7,6 +7,7 @@ use crate::{
         AuthenticatedPeerChannel, connect_and_authenticate_peer, read_peer_frame,
         respond_peer_handshake, tls_acceptor, write_peer_frame,
     },
+    peer_wire::PeerWireMessage,
     route_store::RouteStore,
 };
 use ai_core::{
@@ -226,25 +227,60 @@ fn truncate_reason(reason: String) -> String {
 
 pub async fn handle_inbound_route_exchange<T>(
     mut channel: AuthenticatedPeerChannel<T>,
-    peer_store: &PeerStore,
-    route_store: &RouteStore,
-    crypto_registry: &PeerCryptoRegistry,
+    peer_store: Arc<PeerStore>,
+    route_store: Arc<RouteStore>,
+    crypto_registry: Arc<PeerCryptoRegistry>,
     local_peer_id: &str,
+    local_signer: Arc<PeerSigningKey>,
+    neighbour_store: Arc<crate::neighbour_store::NeighbourStore>,
+    sessions: Arc<PeerSessions>,
+    client_config: Option<Arc<rustls::ClientConfig>>,
+    coordinator: Arc<crate::federated_resolution::FederatedResolveCoordinator>,
 ) -> Result<(), String>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    let batch: RouteExchangeBatch = read_peer_frame(channel.stream_mut()).await?;
-    let ack = apply_inbound_batch(
-        channel.peer_id(),
-        &batch,
-        peer_store,
-        route_store,
-        crypto_registry,
-        local_peer_id,
-        unix_now(),
-    )?;
-    write_peer_frame(channel.stream_mut(), &ack).await
+    let message: PeerWireMessage = read_peer_frame(channel.stream_mut()).await?;
+    match message {
+        PeerWireMessage::RouteSyncRequest(batch) => {
+            let ack = apply_inbound_batch(
+                channel.peer_id(),
+                &batch,
+                &peer_store,
+                &route_store,
+                &crypto_registry,
+                local_peer_id,
+                unix_now(),
+            )?;
+            write_peer_frame(
+                channel.stream_mut(),
+                &PeerWireMessage::RouteSyncResponse(ack),
+            )
+            .await
+        }
+        PeerWireMessage::FederatedResolveRequest(request) => {
+            crate::federated_peer::handle_inbound_resolve(
+                channel,
+                request,
+                local_peer_id,
+                local_signer,
+                peer_store,
+                route_store,
+                neighbour_store,
+                sessions,
+                crypto_registry,
+                client_config,
+                coordinator,
+            )
+            .await
+        }
+        PeerWireMessage::RouteSyncResponse(_) => {
+            Err("unexpected route-sync response on inbound peer channel".into())
+        }
+        PeerWireMessage::FederatedResolveResponse(_) => {
+            Err("unexpected federated-resolution response on inbound peer channel".into())
+        }
+    }
 }
 
 pub async fn sync_with_peer(
@@ -272,8 +308,26 @@ pub async fn sync_with_peer(
         now,
     )
     .await?;
-    write_peer_frame(channel.stream_mut(), &batch).await?;
-    let ack: RouteExchangeAck = read_peer_frame(channel.stream_mut()).await?;
+    write_peer_frame(
+        channel.stream_mut(),
+        &PeerWireMessage::RouteSyncRequest(batch.clone()),
+    )
+    .await?;
+    let message: PeerWireMessage = read_peer_frame(channel.stream_mut()).await?;
+    let ack = match message {
+        PeerWireMessage::RouteSyncResponse(ack) => ack,
+        PeerWireMessage::RouteSyncRequest(_) => {
+            return Err("received a route-sync request while awaiting its response".into());
+        }
+        PeerWireMessage::FederatedResolveRequest(_) => {
+            return Err("received a federated-resolution request while awaiting route sync".into());
+        }
+        PeerWireMessage::FederatedResolveResponse(_) => {
+            return Err(
+                "received a federated-resolution response while awaiting route sync".into(),
+            );
+        }
+    };
     if ack.protocol_version != ROUTE_EXCHANGE_PROTOCOL_VERSION
         || ack.next_cursor != batch.next_cursor
     {
@@ -293,6 +347,9 @@ pub async fn run_peer_listener(
     route_store: Arc<RouteStore>,
     neighbour_store: Arc<crate::neighbour_store::NeighbourStore>,
     crypto_registry: Arc<PeerCryptoRegistry>,
+    sessions: Arc<PeerSessions>,
+    client_config: Option<Arc<rustls::ClientConfig>>,
+    coordinator: Arc<crate::federated_resolution::FederatedResolveCoordinator>,
 ) -> Result<(), String> {
     let listener = TcpListener::bind(bind_address)
         .await
@@ -316,6 +373,9 @@ pub async fn run_peer_listener(
         let route_store = route_store.clone();
         let neighbour_store = neighbour_store.clone();
         let crypto_registry = crypto_registry.clone();
+        let sessions = sessions.clone();
+        let client_config = client_config.clone();
+        let coordinator = coordinator.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let result = async {
@@ -335,10 +395,15 @@ pub async fn run_peer_listener(
                 let authenticated_peer_id = channel.peer_id().to_string();
                 match handle_inbound_route_exchange(
                     channel,
-                    &peer_store,
-                    &route_store,
-                    &crypto_registry,
+                    peer_store,
+                    route_store,
+                    crypto_registry,
                     &local_peer_id,
+                    local_signer,
+                    neighbour_store.clone(),
+                    sessions,
+                    client_config,
+                    coordinator,
                 )
                 .await
                 {

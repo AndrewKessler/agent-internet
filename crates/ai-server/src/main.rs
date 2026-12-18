@@ -1,7 +1,10 @@
+mod federated_peer;
+mod federated_resolution;
 mod neighbour_store;
 mod peer_sessions;
 mod peer_store;
 mod peer_transport;
+mod peer_wire;
 mod route_exchange;
 mod route_store;
 
@@ -39,6 +42,8 @@ struct AppState {
     peer_store: Arc<peer_store::PeerStore>,
     route_store: Arc<route_store::RouteStore>,
     neighbour_store: Arc<neighbour_store::NeighbourStore>,
+    federated_coordinator: Arc<federated_resolution::FederatedResolveCoordinator>,
+    peer_client_config: Option<Arc<rustls::ClientConfig>>,
     peer_sessions: Arc<peer_sessions::PeerSessions>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     local_signer: Option<Arc<PeerSigningKey>>,
@@ -103,6 +108,10 @@ impl AppState {
             peer_store: Arc::new(peer_store),
             route_store: Arc::new(route_store),
             neighbour_store: Arc::new(neighbour_store),
+            federated_coordinator: Arc::new(
+                federated_resolution::FederatedResolveCoordinator::new(),
+            ),
+            peer_client_config: None,
             peer_sessions: Arc::new(peer_sessions::PeerSessions::new()),
             crypto_registry: Arc::new(crypto_registry),
             local_signer: local_signer.map(Arc::new),
@@ -501,6 +510,7 @@ struct CreateLocalRouteRequest {
 #[derive(Debug, Deserialize)]
 struct RouteResolveQuery {
     service_name: String,
+    max_results: Option<usize>,
 }
 
 fn empty_json_object() -> Value {
@@ -897,6 +907,73 @@ async fn resolve_routes(
         .map_err(internal_error)
 }
 
+async fn resolve_routes_federated(
+    State(state): State<AppState>,
+    Query(query): Query<RouteResolveQuery>,
+) -> Result<
+    Json<ai_core::federated_resolution::FederatedResolveResponse>,
+    (StatusCode, Json<ErrorResponse>),
+> {
+    if query.service_name.trim().is_empty() || query.service_name.len() > 253 {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "service_name must contain 1 to 253 characters",
+        ));
+    }
+    if query.max_results == Some(0) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "max_results must be at least 1",
+        ));
+    }
+    let local_peer_id = state.node_id.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "federated resolution requires NODE_ID",
+        )
+    })?;
+    let local_signer = state.local_signer.clone().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "federated resolution requires NODE_PRIVATE_KEY_PATH",
+        )
+    })?;
+    let client_config = state.peer_client_config.clone().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "federated resolution requires PEER_TLS_TRUST_ROOTS_PATH",
+        )
+    })?;
+
+    crate::federated_peer::resolve_from_origin(
+        query.service_name,
+        query
+            .max_results
+            .unwrap_or(ai_core::federated_resolution::MAX_FEDERATED_RESOLVE_RESULTS),
+        local_peer_id,
+        local_signer,
+        state.peer_store,
+        state.route_store,
+        state.neighbour_store,
+        state.peer_sessions,
+        state.crypto_registry,
+        client_config,
+        state.federated_coordinator,
+    )
+    .await
+    .map(Json)
+    .map_err(|message| {
+        let status = if message.contains("expired") || message.contains("deadline") {
+            StatusCode::GATEWAY_TIMEOUT
+        } else if message.contains("capacity") || message.contains("waiter limit") {
+            StatusCode::TOO_MANY_REQUESTS
+        } else {
+            StatusCode::BAD_GATEWAY
+        };
+        error(status, message)
+    })
+}
+
 async fn set_peer_status(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -947,6 +1024,10 @@ fn app(state: AppState) -> Router {
         .route("/v1/resolve", get(resolve_by_name))
         .route("/v1/discover", get(discover))
         .route("/v1/routes/resolve", get(resolve_routes))
+        .route(
+            "/v1/routes/resolve/federated",
+            get(resolve_routes_federated),
+        )
         .route("/v1/admin/routes", post(create_local_route))
         .route(
             "/v1/admin/routes/{route_id}/withdraw",
@@ -989,7 +1070,7 @@ async fn main() {
         PeerSigningKey::from_secret(&crypto_registry, &algorithm, secret)
             .expect("Configured node signature algorithm/key is unsupported or invalid")
     });
-    let state = AppState::open_with_peer_crypto(
+    let mut state = AppState::open_with_peer_crypto(
         FsPath::new(&database_path),
         admin_token,
         node_id,
@@ -997,6 +1078,12 @@ async fn main() {
         crypto_registry,
     )
     .expect("Failed to open registry database");
+
+    let peer_client_config = env::var("PEER_TLS_TRUST_ROOTS_PATH").ok().map(|path| {
+        peer_transport::load_client_config(FsPath::new(&path))
+            .expect("Could not load peer TLS trust roots")
+    });
+    state.peer_client_config = peer_client_config.clone();
 
     if let Ok(bind_address) = env::var("PEER_TLS_BIND_ADDR") {
         let local_peer_id = state
@@ -1023,6 +1110,9 @@ async fn main() {
         let route_store = state.route_store.clone();
         let neighbour_store = state.neighbour_store.clone();
         let crypto_registry = state.crypto_registry.clone();
+        let sessions = state.peer_sessions.clone();
+        let coordinator = state.federated_coordinator.clone();
+        let client_config = peer_client_config.clone();
         tokio::spawn(async move {
             if let Err(error) = route_exchange::run_peer_listener(
                 bind_address,
@@ -1033,6 +1123,9 @@ async fn main() {
                 route_store,
                 neighbour_store,
                 crypto_registry,
+                sessions,
+                client_config,
+                coordinator,
             )
             .await
             {
@@ -1041,7 +1134,7 @@ async fn main() {
         });
     }
 
-    if let Ok(trust_roots_path) = env::var("PEER_TLS_TRUST_ROOTS_PATH") {
+    if let Some(client_config) = peer_client_config {
         let local_peer_id = state
             .node_id
             .clone()
@@ -1050,8 +1143,6 @@ async fn main() {
             .local_signer
             .clone()
             .expect("NODE_PRIVATE_KEY_PATH is required when outbound peer sync is configured");
-        let client_config = peer_transport::load_client_config(FsPath::new(&trust_roots_path))
-            .expect("Could not load peer TLS trust roots");
         let sync_interval = env::var("PEER_SYNC_INTERVAL_SECS")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
@@ -1443,6 +1534,42 @@ mod tests {
         let (status, _) =
             send_bearer(app(state_a), "GET", "/v1/peer/session".into(), &token, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn federated_route_endpoint_requires_node_identity_and_transport() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::open(&directory.path().join("registry.sqlite3")).unwrap();
+
+        let (status, body) = send(
+            app(state.clone()),
+            "GET",
+            "/v1/routes/resolve/federated?service_name=weather.lookup".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body["error"].as_str().unwrap().contains("NODE_ID"));
+
+        let (status, body) = send(
+            app(state),
+            "GET",
+            "/v1/routes/resolve/federated?service_name=".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains("service_name"));
+
+        let (status, body) = send(
+            app(AppState::open(&directory.path().join("other.sqlite3")).unwrap()),
+            "GET",
+            "/v1/routes/resolve/federated?service_name=weather.lookup&max_results=0".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains("max_results"));
     }
 
     #[tokio::test]
