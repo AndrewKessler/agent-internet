@@ -810,7 +810,7 @@ async fn create_local_route(
         .apply_announcement(&signed, timestamp)
         .map_err(|message| error(StatusCode::CONFLICT, message))?;
     let status = match update {
-        ai_core::ai_core::route_table::RouteUpdate::Inserted => StatusCode::CREATED,
+        ai_core::route_table::RouteUpdate::Inserted => StatusCode::CREATED,
         ai_core::route_table::RouteUpdate::Updated => StatusCode::OK,
         ai_core::route_table::RouteUpdate::Withdrawn => StatusCode::CONFLICT,
     };
