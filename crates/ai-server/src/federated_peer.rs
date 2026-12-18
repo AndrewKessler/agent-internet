@@ -510,24 +510,25 @@ async fn execute_request(
                     Err(reason) => {
                         partial = true;
                         push_error(&mut neighbour_errors, &peer_id, &reason);
+                        if let Err(store_error) =
+                            neighbour_store.record_failure(&peer_id, unix_now_secs(), &reason)
+                        {
+                            eprintln!(
+                                "Could not update federated neighbour failure for {peer_id}: {store_error}"
+                            );
+                        }
                     }
                 }
             }
-        } else {
-            partial = true;
         }
     }
 
-    let mut candidates = if local_candidates.is_empty() {
-        route_store
-            .candidate_envelopes(&request.service_name, unix_now_secs())?
-            .into_iter()
-            .filter(|route| route.immediate_advertiser().0 != upstream_peer_id)
-            .collect::<Vec<_>>()
+    let mut routes = if local_candidates.is_empty() {
+        route_store.candidate_envelopes(&request.service_name, unix_now_secs())?
     } else {
         local_candidates
     };
-    candidates.sort_by(|left, right| {
+    routes.sort_by(|left, right| {
         left.announcement
             .announcement
             .origin_id
@@ -539,31 +540,19 @@ async fn execute_request(
                     .cmp(&right.announcement.announcement.route_id)
             })
     });
-    candidates.dedup_by(|left, right| {
+    routes.dedup_by(|left, right| {
         left.announcement.announcement.route_id == right.announcement.announcement.route_id
             && left.announcement.announcement.origin_id == right.announcement.announcement.origin_id
     });
-    candidates.truncate(usize::from(request.max_results));
+    routes.truncate(usize::from(request.max_results));
 
-    let mut routes = Vec::with_capacity(candidates.len());
-    for envelope in candidates {
-        if envelope.announcement.announcement.origin_id == local_peer_id {
-            if envelope.announcement.announcement.origin_public_key
-                != local_signer.public_key_hex()?
-                || envelope
-                    .announcement
-                    .announcement
-                    .origin_signature_algorithm
-                    != local_signer.algorithm()
-            {
+    let mut forwarded_routes = Vec::with_capacity(routes.len());
+    for envelope in routes {
+        match envelope.append_hop_with(local_peer_id, &local_signer) {
+            Ok(forwarded) => forwarded_routes.push(forwarded),
+            Err(reason) => {
                 partial = true;
-                continue;
-            }
-            routes.push(envelope);
-        } else {
-            match envelope.append_hop_with(local_peer_id, &local_signer) {
-                Ok(forwarded_envelope) => routes.push(forwarded_envelope),
-                Err(_) => partial = true,
+                push_error(&mut neighbour_errors, local_peer_id, &reason);
             }
         }
     }
@@ -573,7 +562,7 @@ async fn execute_request(
         request_id: request.request_id,
         responder_id: local_peer_id.to_string(),
         response_path: forwarded.visited_nodes,
-        routes,
+        routes: forwarded_routes,
         partial: partial || !neighbour_errors.is_empty(),
         neighbour_errors,
     };
@@ -588,14 +577,9 @@ async fn query_neighbour(
     sessions: Arc<PeerSessions>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     client_config: Arc<ClientConfig>,
-    request: FederatedResolveRequest,
+    request: ai_core::federated_resolution::FederatedResolveRequest,
 ) -> Result<FederatedResolveResponse, String> {
-    let remaining_ms = request.deadline_at_ms.saturating_sub(unix_now_ms());
-    if remaining_ms <= 0 {
-        return Err("federated request deadline expired".into());
-    }
-    let timeout_ms = remaining_ms.min(MAX_FEDERATED_NEIGHBOUR_TIMEOUT_MS as i64) as u64;
-    timeout(Duration::from_millis(timeout_ms), async {
+    timeout(Duration::from_millis(MAX_FEDERATED_NEIGHBOUR_TIMEOUT_MS), async {
         let mut channel = connect_and_authenticate_peer(
             &peer,
             local_peer_id,
@@ -603,7 +587,6 @@ async fn query_neighbour(
             &sessions,
             &crypto_registry,
             client_config,
-            unix_now_secs(),
         )
         .await?;
         write_peer_frame(
@@ -611,12 +594,9 @@ async fn query_neighbour(
             &PeerWireMessage::FederatedResolveRequest(request.clone()),
         )
         .await?;
-        let message: PeerWireMessage = read_peer_frame(channel.stream_mut()).await?;
-        let response = match message {
-            PeerWireMessage::FederatedResolveResponse(response) => response,
-            _ => {
-                return Err("peer returned the wrong message type for federated resolution".into());
-            }
+        let message = read_peer_frame(channel.stream_mut()).await?;
+        let PeerWireMessage::FederatedResolveResponse(response) = message else {
+            return Err("peer returned an unexpected federated response".into());
         };
         response.validate_for_request(&request, &peer.peer_id)?;
         Ok(response)
@@ -1113,5 +1093,4 @@ mod network_tests {
             "node-c"
         );
     }
-
 }
