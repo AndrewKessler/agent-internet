@@ -2,12 +2,12 @@
 
 use crate::{
     peer_sessions::PeerSessions,
-    peer_wire::PeerWireMessage,
     peer_store::PeerStore,
     peer_transport::{
         AuthenticatedPeerChannel, connect_and_authenticate_peer, read_peer_frame,
         respond_peer_handshake, tls_acceptor, write_peer_frame,
     },
+    peer_wire::PeerWireMessage,
     route_store::RouteStore,
 };
 use ai_core::{
