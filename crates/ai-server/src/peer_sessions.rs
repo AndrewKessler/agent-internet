@@ -71,6 +71,18 @@ impl PeerSessions {
             .map_err(|_| "peer authenticator lock poisoned".to_string())?
             .verify_response(proof, peer, registry, now)?;
 
+        self.issue_authenticated_session(peer, now)
+    }
+
+
+    pub fn issue_authenticated_session(
+        &self,
+        peer: &PeerRecord,
+        now: i64,
+    ) -> Result<PeerSessionCredential, String> {
+        if peer.status != PeerStatus::Approved {
+            return Err("peer is not approved".into());
+        }
         let mut sessions = self
             .sessions
             .lock()
@@ -79,11 +91,7 @@ impl PeerSessions {
         if sessions.len() >= MAX_ACTIVE_PEER_SESSIONS {
             return Err("active peer session limit reached".into());
         }
-
-        // UUID v4 uses the operating system random source. Two UUIDs provide
-        // a 256-bit opaque bearer token.
-        let mut token_bytes = UuidBytes::new();
-        let token = token_bytes.as_hex();
+        let token = UuidBytes::new().as_hex();
         let expires_at = now.saturating_add(PEER_SESSION_TTL_SECS);
         sessions.insert(
             token.clone(),
