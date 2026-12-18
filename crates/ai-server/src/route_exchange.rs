@@ -569,7 +569,6 @@ pub async fn run_peer_sync_loop(
     sessions: Arc<PeerSessions>,
     peer_store: Arc<PeerStore>,
     route_store: Arc<RouteStore>,
-    membership_store: Arc<MembershipStore>,
     neighbour_store: Arc<crate::neighbour_store::NeighbourStore>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     client_config: Arc<rustls::ClientConfig>,
