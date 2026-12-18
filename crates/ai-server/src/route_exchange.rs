@@ -291,6 +291,7 @@ pub async fn run_peer_listener(
     local_signer: Arc<PeerSigningKey>,
     peer_store: Arc<PeerStore>,
     route_store: Arc<RouteStore>,
+    neighbour_store: Arc<crate::neighbour_store::NeighbourStore>,
     crypto_registry: Arc<PeerCryptoRegistry>,
 ) -> Result<(), String> {
     let listener = TcpListener::bind(bind_address)
@@ -313,6 +314,7 @@ pub async fn run_peer_listener(
         let local_signer = local_signer.clone();
         let peer_store = peer_store.clone();
         let route_store = route_store.clone();
+        let neighbour_store = neighbour_store.clone();
         let crypto_registry = crypto_registry.clone();
         tokio::spawn(async move {
             let _permit = permit;
@@ -330,7 +332,8 @@ pub async fn run_peer_listener(
                     unix_now(),
                 )
                 .await?;
-                handle_inbound_route_exchange(
+                let authenticated_peer_id = channel.peer_id().to_string();
+                match handle_inbound_route_exchange(
                     channel,
                     &peer_store,
                     &route_store,
@@ -338,6 +341,20 @@ pub async fn run_peer_listener(
                     &local_peer_id,
                 )
                 .await
+                {
+                    Ok(()) => {
+                        neighbour_store.record_success(&authenticated_peer_id, unix_now())?;
+                        Ok(())
+                    }
+                    Err(error) => {
+                        let _ = neighbour_store.record_failure(
+                            &authenticated_peer_id,
+                            unix_now(),
+                            &error,
+                        );
+                        Err(error)
+                    }
+                }
             }
             .await;
             if let Err(error) = result {
@@ -353,6 +370,7 @@ pub async fn run_peer_sync_loop(
     sessions: Arc<PeerSessions>,
     peer_store: Arc<PeerStore>,
     route_store: Arc<RouteStore>,
+    neighbour_store: Arc<crate::neighbour_store::NeighbourStore>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     client_config: Arc<rustls::ClientConfig>,
     sync_interval_secs: u64,
@@ -369,10 +387,18 @@ pub async fn run_peer_sync_loop(
                 continue;
             }
         };
-        for peer in peers
-            .into_iter()
-            .filter(|peer| peer.status == PeerStatus::Approved && peer.permissions.export_routes)
-        {
+        let active_ids = match neighbour_store.refresh(&peers, &local_peer_id, unix_now()) {
+            Ok(ids) => ids,
+            Err(error) => {
+                eprintln!("Could not refresh active neighbours: {error}");
+                continue;
+            }
+        };
+        for peer in peers.into_iter().filter(|peer| {
+            active_ids.contains(&peer.peer_id)
+                && peer.status == PeerStatus::Approved
+                && peer.permissions.export_routes
+        }) {
             let cursor = cursors.get(&peer.peer_id).cloned().unwrap_or(None);
             let result = sync_with_peer(
                 &peer,
@@ -389,6 +415,12 @@ pub async fn run_peer_sync_loop(
             match result {
                 Ok(ack) => {
                     cursors.insert(peer.peer_id.clone(), ack.next_cursor.clone());
+                    if let Err(error) = neighbour_store.record_success(&peer.peer_id, unix_now()) {
+                        eprintln!(
+                            "Could not update neighbour success for {}: {error}",
+                            peer.peer_id
+                        );
+                    }
                     if ack.rejected_announcements.len() + ack.rejected_withdrawals.len() > 0 {
                         eprintln!(
                             "Route sync with {} accepted {}/{} announcements and {}/{} withdrawals",
@@ -400,7 +432,14 @@ pub async fn run_peer_sync_loop(
                         );
                     }
                 }
-                Err(error) => eprintln!("Route sync with {} failed: {error}", peer.peer_id),
+                Err(error) => {
+                    if let Err(store_error) =
+                        neighbour_store.record_failure(&peer.peer_id, unix_now(), &error)
+                    {
+                        eprintln!("Could not update neighbour failure state: {store_error}");
+                    }
+                    eprintln!("Route sync with {} failed: {error}", peer.peer_id);
+                }
             }
         }
     }

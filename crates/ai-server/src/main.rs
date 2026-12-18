@@ -1,3 +1,4 @@
+mod neighbour_store;
 mod peer_sessions;
 mod peer_store;
 mod peer_transport;
@@ -37,6 +38,7 @@ struct AppState {
     db: Arc<Mutex<Connection>>,
     peer_store: Arc<peer_store::PeerStore>,
     route_store: Arc<route_store::RouteStore>,
+    neighbour_store: Arc<neighbour_store::NeighbourStore>,
     peer_sessions: Arc<peer_sessions::PeerSessions>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     local_signer: Option<Arc<PeerSigningKey>>,
@@ -95,10 +97,12 @@ impl AppState {
         )?;
         let peer_store = peer_store::PeerStore::open(path)?;
         let route_store = route_store::RouteStore::open(path)?;
+        let neighbour_store = neighbour_store::NeighbourStore::open(path)?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             peer_store: Arc::new(peer_store),
             route_store: Arc::new(route_store),
+            neighbour_store: Arc::new(neighbour_store),
             peer_sessions: Arc::new(peer_sessions::PeerSessions::new()),
             crypto_registry: Arc::new(crypto_registry),
             local_signer: local_signer.map(Arc::new),
@@ -549,6 +553,18 @@ async fn list_peers(
     state.peer_store.list().map(Json).map_err(internal_error)
 }
 
+async fn list_neighbours(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<neighbour_store::NeighbourRecord>>, (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    state
+        .neighbour_store
+        .list()
+        .map(Json)
+        .map_err(internal_error)
+}
+
 async fn create_peer(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -914,6 +930,10 @@ async fn set_peer_status(
             .route_store
             .invalidate_peer_routes(&peer_id)
             .map_err(internal_error)?;
+        state
+            .neighbour_store
+            .deactivate(&peer_id)
+            .map_err(internal_error)?;
     }
     Ok(Json(updated))
 }
@@ -933,6 +953,7 @@ fn app(state: AppState) -> Router {
             post(withdraw_local_route),
         )
         .route("/v1/admin/peers", get(list_peers).post(create_peer))
+        .route("/v1/admin/neighbours", get(list_neighbours))
         .route("/v1/admin/peers/{peer_id}/status", put(set_peer_status))
         .route("/v1/peer/session/challenge", post(issue_peer_challenge))
         .route("/v1/peer/session/verify", post(complete_peer_session))
@@ -1000,6 +1021,7 @@ async fn main() {
         .expect("Could not load hybrid peer TLS server configuration");
         let peer_store = state.peer_store.clone();
         let route_store = state.route_store.clone();
+        let neighbour_store = state.neighbour_store.clone();
         let crypto_registry = state.crypto_registry.clone();
         tokio::spawn(async move {
             if let Err(error) = route_exchange::run_peer_listener(
@@ -1009,6 +1031,7 @@ async fn main() {
                 local_signer,
                 peer_store,
                 route_store,
+                neighbour_store,
                 crypto_registry,
             )
             .await
@@ -1039,6 +1062,7 @@ async fn main() {
             state.peer_sessions.clone(),
             state.peer_store.clone(),
             state.route_store.clone(),
+            state.neighbour_store.clone(),
             state.crypto_registry.clone(),
             client_config,
             sync_interval,
