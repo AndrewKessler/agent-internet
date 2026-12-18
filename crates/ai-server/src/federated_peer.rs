@@ -193,8 +193,9 @@ async fn execute_request(
                 let request = forwarded.clone();
                 pending.spawn(async move {
                     let peer_id = peer.peer_id.clone();
-                    let result =
-                        query_neighbour(peer, &local_id, signer, sessions, registry, config, request)
+                    let result = query_neighbour(
+                        peer, &local_id, signer, sessions, registry, config, request,
+                    )
                     .await;
                     (peer_id, result)
                 });
@@ -406,7 +407,7 @@ fn coordinator_error(error: CoordinatorError) -> String {
         CoordinatorError::CapacityExceeded => "federated request capacity exceeded".into(),
         CoordinatorError::WaiterCapacityExceeded => {
             "federated request waiter limit exceeded".into()
-        },
+        }
         CoordinatorError::LockPoisoned => "federated request coordinator lock poisoned".into(),
     }
 }
