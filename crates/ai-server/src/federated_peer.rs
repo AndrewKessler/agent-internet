@@ -828,7 +828,7 @@ mod network_tests {
                 &server_signer,
                 &server_peer_store,
                 &server_registry,
-                now,
+                unix_now_secs(),
             )
             .await
             .unwrap();
@@ -866,7 +866,13 @@ mod network_tests {
 
         server_task.await.unwrap();
 
-        assert_eq!(response.routes.len(), 1);
+        assert_eq!(
+            response.routes.len(),
+            1,
+            "federated resolution returned no routes; partial={}, neighbour_errors={:?}",
+            response.partial,
+            response.neighbour_errors
+        );
         assert_eq!(
             response.routes[0].announcement.announcement.origin_id,
             "node-b"
@@ -1002,7 +1008,14 @@ mod network_tests {
             let (socket, _) = listener_c.accept().await.unwrap();
             let tls = tls_acceptor(c_server_config).accept(socket).await.unwrap();
             let channel =
-                respond_peer_handshake(tls, "node-c", &c_signer, &c_peer_store, &c_registry, now)
+                respond_peer_handshake(
+                    tls,
+                    "node-c",
+                    &c_signer,
+                    &c_peer_store,
+                    &c_registry,
+                    unix_now_secs(),
+                )
                     .await
                     .unwrap();
             handle_inbound_route_exchange(
@@ -1034,7 +1047,14 @@ mod network_tests {
             let (socket, _) = listener_b.accept().await.unwrap();
             let tls = tls_acceptor(b_server_config).accept(socket).await.unwrap();
             let channel =
-                respond_peer_handshake(tls, "node-b", &b_signer, &b_peer_store, &b_registry, now)
+                respond_peer_handshake(
+                    tls,
+                    "node-b",
+                    &b_signer,
+                    &b_peer_store,
+                    &b_registry,
+                    unix_now_secs(),
+                )
                     .await
                     .unwrap();
             handle_inbound_route_exchange(
