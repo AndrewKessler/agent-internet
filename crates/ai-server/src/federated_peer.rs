@@ -579,28 +579,31 @@ async fn query_neighbour(
     client_config: Arc<ClientConfig>,
     request: ai_core::federated_resolution::FederatedResolveRequest,
 ) -> Result<FederatedResolveResponse, String> {
-    timeout(Duration::from_millis(MAX_FEDERATED_NEIGHBOUR_TIMEOUT_MS), async {
-        let mut channel = connect_and_authenticate_peer(
-            &peer,
-            local_peer_id,
-            &local_signer,
-            &sessions,
-            &crypto_registry,
-            client_config,
-        )
-        .await?;
-        write_peer_frame(
-            channel.stream_mut(),
-            &PeerWireMessage::FederatedResolveRequest(request.clone()),
-        )
-        .await?;
-        let message = read_peer_frame(channel.stream_mut()).await?;
-        let PeerWireMessage::FederatedResolveResponse(response) = message else {
-            return Err("peer returned an unexpected federated response".into());
-        };
-        response.validate_for_request(&request, &peer.peer_id)?;
-        Ok(response)
-    })
+    timeout(
+        Duration::from_millis(MAX_FEDERATED_NEIGHBOUR_TIMEOUT_MS),
+        async {
+            let mut channel = connect_and_authenticate_peer(
+                &peer,
+                local_peer_id,
+                &local_signer,
+                &sessions,
+                &crypto_registry,
+                client_config,
+            )
+            .await?;
+            write_peer_frame(
+                channel.stream_mut(),
+                &PeerWireMessage::FederatedResolveRequest(request.clone()),
+            )
+            .await?;
+            let message = read_peer_frame(channel.stream_mut()).await?;
+            let PeerWireMessage::FederatedResolveResponse(response) = message else {
+                return Err("peer returned an unexpected federated response".into());
+            };
+            response.validate_for_request(&request, &peer.peer_id)?;
+            Ok(response)
+        },
+    )
     .await
     .map_err(|_| "federated neighbour query timed out".to_string())?
 }
