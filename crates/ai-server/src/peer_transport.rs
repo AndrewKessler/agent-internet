@@ -3,17 +3,24 @@
 //! Peer transport uses TLS 1.3 with only X25519MLKEM768 enabled. Application
 //! identity remains authenticated separately by the configured peer signing key.
 
+use ai_core::peer::{
+    ChannelBoundPeerProof, PeerAuthenticator, PeerChallenge, PeerRecord, PeerStatus,
+};
+use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
+use crate::{peer_sessions::PeerSessions, peer_store::PeerStore};
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
     crypto::{CryptoProvider, aws_lc_rs::kx_group},
     pki_types::{CertificateDer, PrivateKeyDer, ServerName},
 };
+use serde::Serialize;
 use std::{
     fs::File,
     io::{self, BufReader},
     path::Path,
     sync::Arc,
 };
+use tokio::{io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt}, time::{timeout, Duration}};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 pub const TLS_EXPORTER_LABEL: &[u8] = b"EXPORTER-Agent-Internet-Peer-Auth-v1";
@@ -110,6 +117,144 @@ pub fn exporter_binding<S>(
     Ok(output)
 }
 
+const MAX_PEER_HANDSHAKE_FRAME_BYTES: usize = 64 * 1024;
+const PEER_HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A peer identity authenticated on this particular live TLS stream.
+/// The stream is deliberately private so callers cannot substitute another
+/// connection while retaining the authenticated peer context.
+pub struct AuthenticatedPeerChannel<S> {
+    stream: tokio_rustls::TlsStream<S>,
+    peer_id: String,
+    exporter_binding: [u8; TLS_EXPORTER_LEN],
+}
+
+impl<S> AuthenticatedPeerChannel<S> {
+    pub fn peer_id(&self) -> &str {
+        &self.peer_id
+    }
+
+    pub fn exporter_binding(&self) -> &[u8; TLS_EXPORTER_LEN] {
+        &self.exporter_binding
+    }
+
+    pub fn stream_mut(&mut self) -> &mut tokio_rustls::TlsStream<S> {
+        &mut self.stream
+    }
+}
+
+/// Initiate mutual application-identity authentication over an already
+/// established, certificate-validated hybrid TLS connection.
+pub async fn initiate_peer_handshake<S>(
+    mut stream: tokio_rustls::TlsStream<S>,
+    local_peer_id: &str,
+    local_signer: &PeerSigningKey,
+    peer: &PeerRecord,
+    sessions: &PeerSessions,
+    crypto_registry: &PeerCryptoRegistry,
+    now: i64,
+) -> Result<AuthenticatedPeerChannel<S>, String>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    if peer.status != PeerStatus::Approved {
+        return Err("only an approved peer can be authenticated".into());
+    }
+    let binding = exporter_binding(&stream, local_peer_id, &peer.peer_id)?;
+    let challenge = sessions.issue_challenge(local_peer_id, local_signer, peer, now)?;
+    write_frame(&mut stream, &challenge).await?;
+    let response: ChannelBoundPeerProof = read_frame(&mut stream).await?;
+    sessions.complete_channel_bound(&response, peer, crypto_registry, &binding, now)?;
+    Ok(AuthenticatedPeerChannel {
+        stream,
+        peer_id: peer.peer_id.clone(),
+        exporter_binding: binding,
+    })
+}
+
+/// Respond to an inbound peer challenge. The challenge issuer must already
+/// exist in local peer configuration and be approved. Authentication is
+/// bound to the exporter of this exact TLS stream.
+pub async fn respond_peer_handshake<S>(
+    mut stream: tokio_rustls::TlsStream<S>,
+    local_peer_id: &str,
+    local_signer: &PeerSigningKey,
+    peer_store: &PeerStore,
+    crypto_registry: &PeerCryptoRegistry,
+    now: i64,
+) -> Result<AuthenticatedPeerChannel<S>, String>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let challenge: PeerChallenge = read_frame(&mut stream).await?;
+    let challenger = peer_store
+        .get(&challenge.challenger_id)?
+        .ok_or_else(|| "challenge issuer is not a configured peer".to_string())?;
+    if challenger.status != PeerStatus::Approved {
+        return Err("challenge issuer is not approved".into());
+    }
+    let binding = exporter_binding(&stream, &challenge.challenger_id, local_peer_id)?;
+    let proof = PeerAuthenticator::respond_to_challenge(
+        &challenge,
+        local_peer_id,
+        local_signer,
+        &challenger,
+        crypto_registry,
+        now,
+    )?;
+    let response = ChannelBoundPeerProof::sign(proof, &binding, local_signer)?;
+    write_frame(&mut stream, &response).await?;
+    Ok(AuthenticatedPeerChannel {
+        stream,
+        peer_id: challenger.peer_id,
+        exporter_binding: binding,
+    })
+}
+
+async fn write_frame<S, T>(stream: &mut S, value: &T) -> Result<(), String>
+where
+    S: AsyncWrite + Unpin,
+    T: Serialize,
+{
+    let payload = serde_json::to_vec(value)
+        .map_err(|error| format!("could not encode peer handshake frame: {error}"))?;
+    if payload.is_empty() || payload.len() > MAX_PEER_HANDSHAKE_FRAME_BYTES {
+        return Err("peer handshake frame exceeds the configured size limit".into());
+    }
+    timeout(PEER_HANDSHAKE_IO_TIMEOUT, async {
+        stream.write_u32(payload.len() as u32).await?;
+        stream.write_all(&payload).await?;
+        stream.flush().await
+    })
+    .await
+    .map_err(|_| "peer handshake write timed out".to_string())?
+    .map_err(|error| format!("peer handshake write failed: {error}"))
+}
+
+async fn read_frame<S, T>(stream: &mut S) -> Result<T, String>
+where
+    S: AsyncRead + Unpin,
+    T: serde::de::DeserializeOwned,
+{
+    let payload = timeout(PEER_HANDSHAKE_IO_TIMEOUT, async {
+        let length = stream.read_u32().await? as usize;
+        if length == 0 || length > MAX_PEER_HANDSHAKE_FRAME_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "peer handshake frame length is invalid",
+            ));
+        }
+        let mut payload = vec![0u8; length];
+        stream.read_exact(&mut payload).await?;
+        Ok::<_, io::Error>(payload)
+    })
+    .await
+    .map_err(|_| "peer handshake read timed out".to_string())?
+    .map_err(|error| format!("peer handshake read failed: {error}"))?;
+    serde_json::from_slice(&payload)
+        .map_err(|error| format!("peer handshake frame is invalid: {error}"))
+}
+
 fn load_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, io::Error> {
     let mut reader = BufReader::new(File::open(path)?);
     rustls_pemfile::certs(&mut reader).collect()
@@ -172,6 +317,82 @@ mod tests {
 
         let different_direction = exporter_binding(&client, "node-b", "node-a").unwrap();
         assert_ne!(client_binding, different_direction);
+    }
+
+    #[tokio::test]
+    async fn peer_identity_handshake_is_bound_to_the_live_hybrid_tls_stream() {
+        use ai_core::peer::{PeerPermissions, PeerStatus};
+        use tempfile::tempdir;
+
+        let (server_config, client_config, _) = test_configs();
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let key_a = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x31; 32]).unwrap();
+        let key_b = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x32; 32]).unwrap();
+        let peer_a = PeerRecord {
+            peer_id: "node-a".into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: key_a.public_key_hex().unwrap(),
+            endpoint: "https://node-a.example.test".into(),
+            status: PeerStatus::Approved,
+            permissions: PeerPermissions::default(),
+            max_imported_routes: 100,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let peer_b = PeerRecord {
+            peer_id: "node-b".into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: key_b.public_key_hex().unwrap(),
+            endpoint: "https://localhost".into(),
+            status: PeerStatus::Approved,
+            permissions: PeerPermissions::default(),
+            max_imported_routes: 100,
+            created_at: 1,
+            updated_at: 1,
+        };
+
+        let directory = tempdir().unwrap();
+        let peer_store = PeerStore::open(&directory.path().join("node-b.sqlite3")).unwrap();
+        peer_store.insert(&peer_a).unwrap();
+        let sessions = PeerSessions::new();
+
+        let acceptor = tls_acceptor(server_config);
+        let connector = tls_connector(client_config);
+        let (client_io, server_io) = duplex(64 * 1024);
+        let server_tls = tokio::spawn(async move { acceptor.accept(server_io).await.unwrap() });
+        let client_tls = connector
+            .connect(ServerName::try_from("localhost").unwrap(), client_io)
+            .await
+            .unwrap();
+        let server_tls = server_tls.await.unwrap();
+
+        let (initiator, responder) = tokio::join!(
+            initiate_peer_handshake(
+                client_tls,
+                "node-a",
+                &key_a,
+                &peer_b,
+                &sessions,
+                &registry,
+                10,
+            ),
+            respond_peer_handshake(
+                server_tls,
+                "node-b",
+                &key_b,
+                &peer_store,
+                &registry,
+                10,
+            )
+        );
+        let initiator = initiator.unwrap();
+        let responder = responder.unwrap();
+        assert_eq!(initiator.peer_id(), "node-b");
+        assert_eq!(responder.peer_id(), "node-a");
+        assert_eq!(
+            initiator.exporter_binding(),
+            responder.exporter_binding()
+        );
     }
 
     #[tokio::test]
