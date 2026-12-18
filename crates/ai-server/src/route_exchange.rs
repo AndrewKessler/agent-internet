@@ -193,7 +193,6 @@ pub async fn sync_with_peer(
     local_peer_id: &str,
     local_signer: &PeerSigningKey,
     sessions: &PeerSessions,
-    peer_store: &PeerStore,
     route_store: &RouteStore,
     crypto_registry: &PeerCryptoRegistry,
     client_config: Arc<rustls::ClientConfig>,
@@ -215,7 +214,6 @@ pub async fn sync_with_peer(
     .await?;
     write_peer_frame(channel.stream_mut(), &batch).await?;
     let ack: RouteExchangeAck = read_peer_frame(channel.stream_mut()).await?;
-    let _ = peer_store; // Kept in the API for the next sync iteration's status refresh.
     Ok(ack)
 }
 
@@ -312,15 +310,26 @@ pub async fn run_peer_sync_loop(
                 &local_peer_id,
                 &local_signer,
                 &sessions,
-                &peer_store,
                 &route_store,
                 &crypto_registry,
                 client_config.clone(),
                 unix_now(),
             )
             .await;
-            if let Err(error) = result {
-                eprintln!("Route sync with {} failed: {error}", peer.peer_id);
+            match result {
+                Ok(ack) => {
+                    if ack.rejected_announcements.len() + ack.rejected_withdrawals.len() > 0 {
+                        eprintln!(
+                            "Route sync with {} accepted {}/{} announcements and {}/{} withdrawals",
+                            peer.peer_id,
+                            ack.accepted_announcements,
+                            ack.accepted_announcements + ack.rejected_announcements.len(),
+                            ack.accepted_withdrawals,
+                            ack.accepted_withdrawals + ack.rejected_withdrawals.len()
+                        );
+                    }
+                }
+                Err(error) => eprintln!("Route sync with {} failed: {error}", peer.peer_id),
             }
         }
     }
