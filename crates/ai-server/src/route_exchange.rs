@@ -535,7 +535,7 @@ pub async fn run_peer_listener(
         tokio::spawn(async move {
             let _permit = permit;
             let result = async {
-                let tls = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(socket))
+                let mut tls = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(socket))
                     .await
                     .map_err(|_| "inbound peer TLS handshake timed out".to_string())?
                     .map_err(|error| format!("inbound peer TLS handshake failed: {error}"))?;
