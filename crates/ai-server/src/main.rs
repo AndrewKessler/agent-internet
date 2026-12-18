@@ -525,7 +525,7 @@ async fn create_peer(
         ));
     }
     if state
-        ._peer_store
+        .peer_store
         .get(&peer.peer_id)
         .map_err(internal_error)?
         .is_some()
@@ -536,7 +536,7 @@ async fn create_peer(
         ));
     }
     state
-        ._peer_store
+        .peer_store
         .insert(&peer)
         .map_err(|message| error(StatusCode::CONFLICT, message))?;
     Ok((StatusCode::CREATED, Json(peer)))
@@ -627,10 +627,9 @@ async fn set_peer_status(
             "pending is only assigned when a peer is first registered",
         ));
     }
-    state
-        ._peer_store
+    let updated = state
+        .peer_store
         .set_status(&peer_id, request.status, now())
-        .map(Json)
         .map_err(|message| {
             let status = if message == "peer not found" {
                 StatusCode::NOT_FOUND
@@ -638,7 +637,11 @@ async fn set_peer_status(
                 StatusCode::CONFLICT
             };
             error(status, message)
-        })
+        })?;
+    if updated.status != ai_core::peer::PeerStatus::Approved {
+        state.peer_sessions.revoke_peer_sessions(&peer_id).map_err(internal_error)?;
+    }
+    Ok(Json(updated))
 }
 
 fn app(state: AppState) -> Router {
