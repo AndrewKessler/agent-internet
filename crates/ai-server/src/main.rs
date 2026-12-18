@@ -1,5 +1,5 @@
-mod peer_store;
 mod peer_sessions;
+mod peer_store;
 mod route_store;
 
 use ai_core::HealthResponse;
@@ -651,7 +651,10 @@ async fn set_peer_status(
             error(status, message)
         })?;
     if updated.status != ai_core::peer::PeerStatus::Approved {
-        state.peer_sessions.revoke_peer_sessions(&peer_id).map_err(internal_error)?;
+        state
+            .peer_sessions
+            .revoke_peer_sessions(&peer_id)
+            .map_err(internal_error)?;
     }
     Ok(Json(updated))
 }
