@@ -68,6 +68,10 @@ impl RouteStore {
                 [],
             )?;
         }
+        db.execute(
+            "UPDATE route_state SET learned_from = origin_id WHERE learned_from = ''",
+            [],
+        )?;
         Ok(Self { db: Mutex::new(db) })
     }
 
