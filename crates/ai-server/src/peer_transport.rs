@@ -24,7 +24,9 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     time::{Duration, timeout},
 };
+use tokio::{net::TcpStream, time::{Duration, timeout}};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
+use url::Url;
 
 pub const TLS_EXPORTER_LABEL: &[u8] = b"EXPORTER-Agent-Internet-Peer-Auth-v1";
 pub const TLS_EXPORTER_LEN: usize = 32;
@@ -173,6 +175,60 @@ where
         peer_id: peer.peer_id.clone(),
         exporter_binding: binding,
     })
+}
+
+/// Connect to a configured peer endpoint, validate its TLS certificate and
+/// hostname, then authenticate the Agent Internet signing identity on the
+/// resulting hybrid TLS channel.
+pub async fn connect_and_authenticate_peer(
+    peer: &PeerRecord,
+    local_peer_id: &str,
+    local_signer: &PeerSigningKey,
+    sessions: &PeerSessions,
+    crypto_registry: &PeerCryptoRegistry,
+    client_config: Arc<ClientConfig>,
+    now: i64,
+) -> Result<AuthenticatedPeerChannel<TcpStream>, String> {
+    if peer.status != PeerStatus::Approved {
+        return Err("only an approved peer can be contacted".into());
+    }
+    let endpoint = Url::parse(&peer.endpoint)
+        .map_err(|_| "configured peer endpoint is not a valid URL".to_string())?;
+    if endpoint.scheme() != "https"
+        || endpoint.host_str().is_none()
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return Err("peer endpoint must be a clean HTTPS URL with a hostname".into());
+    }
+    let host = endpoint
+        .host_str()
+        .ok_or_else(|| "peer endpoint hostname is missing".to_string())?
+        .to_string();
+    let port = endpoint.port().unwrap_or(443);
+    let tcp = timeout(Duration::from_secs(10), TcpStream::connect((host.as_str(), port)))
+        .await
+        .map_err(|_| "peer TCP connection timed out".to_string())?
+        .map_err(|error| format!("peer TCP connection failed: {error}"))?;
+    let server_name = ServerName::try_from(host)
+        .map_err(|_| "peer endpoint hostname is invalid for TLS".to_string())?;
+    let connector = tls_connector(client_config);
+    let tls = timeout(Duration::from_secs(10), connector.connect(server_name, tcp))
+        .await
+        .map_err(|_| "peer TLS handshake timed out".to_string())?
+        .map_err(|error| format!("peer TLS handshake failed: {error}"))?;
+    initiate_peer_handshake(
+        tls,
+        local_peer_id,
+        local_signer,
+        peer,
+        sessions,
+        crypto_registry,
+        now,
+    )
+    .await
 }
 
 /// Respond to an inbound peer challenge. The challenge issuer must already
