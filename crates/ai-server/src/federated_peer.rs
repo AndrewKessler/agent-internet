@@ -986,14 +986,18 @@ mod network_tests {
         let signed = SignedRouteAnnouncement::sign_with(announcement, &signer_c).unwrap();
         route_store_c.apply_announcement(&signed, now).unwrap();
 
-        assert!(route_store_a
-            .candidate_envelopes("weather.lookup", now)
-            .unwrap()
-            .is_empty());
-        assert!(route_store_b
-            .candidate_envelopes("weather.lookup", now)
-            .unwrap()
-            .is_empty());
+        assert!(
+            route_store_a
+                .candidate_envelopes("weather.lookup", now)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            route_store_b
+                .candidate_envelopes("weather.lookup", now)
+                .unwrap()
+                .is_empty()
+        );
 
         let (server_config, client_config) = test_tls_configs();
         let sessions_b = Arc::new(PeerSessions::new());
@@ -1013,11 +1017,10 @@ mod network_tests {
         let c_task = tokio::spawn(async move {
             let (socket, _) = listener_c.accept().await.unwrap();
             let tls = tls_acceptor(c_server_config).accept(socket).await.unwrap();
-            let channel = respond_peer_handshake(
-                tls, "node-c", &c_signer, &c_peer_store, &c_registry, now,
-            )
-            .await
-            .unwrap();
+            let channel =
+                respond_peer_handshake(tls, "node-c", &c_signer, &c_peer_store, &c_registry, now)
+                    .await
+                    .unwrap();
             handle_inbound_route_exchange(
                 channel,
                 c_peer_store,
@@ -1046,11 +1049,10 @@ mod network_tests {
         let b_task = tokio::spawn(async move {
             let (socket, _) = listener_b.accept().await.unwrap();
             let tls = tls_acceptor(b_server_config).accept(socket).await.unwrap();
-            let channel = respond_peer_handshake(
-                tls, "node-b", &b_signer, &b_peer_store, &b_registry, now,
-            )
-            .await
-            .unwrap();
+            let channel =
+                respond_peer_handshake(tls, "node-b", &b_signer, &b_peer_store, &b_registry, now)
+                    .await
+                    .unwrap();
             handle_inbound_route_exchange(
                 channel,
                 b_peer_store,
