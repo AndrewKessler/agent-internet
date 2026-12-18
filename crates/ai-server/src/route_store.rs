@@ -480,6 +480,31 @@ impl RouteStore {
         self.apply_withdrawal(signed, now)
     }
 
+    pub fn candidate_for_origin(
+        &self,
+        route_id: uuid::Uuid,
+        origin_id: &str,
+        now: i64,
+    ) -> Result<Option<SignedRouteAnnouncement>, String> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "route database lock poisoned".to_string())?;
+        let payload: Option<String> = db
+            .query_row(
+                "SELECT payload FROM route_state
+                 WHERE route_id = ?1 AND origin_id = ?2
+                   AND withdrawn = 0 AND expires_at > ?3",
+                params![route_id.to_string(), origin_id, now],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        payload
+            .map(|raw| decode_envelope(&raw, now).map(|envelope| envelope.announcement))
+            .transpose()
+    }
+
     pub fn latest_sequence(
         &self,
         route_id: uuid::Uuid,
