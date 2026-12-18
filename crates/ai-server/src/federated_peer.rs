@@ -1016,13 +1016,13 @@ mod network_tests {
         let coordinator_b = Arc::new(FederatedResolveCoordinator::new());
         let coordinator_c = Arc::new(FederatedResolveCoordinator::new());
 
+        let c_membership_store = Arc::new(
+            MembershipStore::open(&directory.path().join("node-c-membership.sqlite3")).unwrap(),
+        );
         let c_peer_store = peer_store_c.clone();
         let c_route_store = route_store_c.clone();
         let c_membership_store_task = c_membership_store.clone();
         let c_neighbour_store = neighbour_store_c.clone();
-        let c_membership_store = Arc::new(
-            MembershipStore::open(&directory.path().join("node-c-membership.sqlite3")).unwrap(),
-        );
         let c_registry = registry.clone();
         let c_signer = signer_c.clone();
         let c_sessions = sessions_c.clone();
