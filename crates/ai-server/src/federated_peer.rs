@@ -59,7 +59,11 @@ pub async fn resolve_from_origin(
         .map_err(coordinator_error)?
     {
         BeginResult::Cached(response) => Ok((*response).clone()),
-        BeginResult::Waiter(waiter) => waiter.wait().await.map_err(wait_error),
+        BeginResult::Waiter(waiter) => waiter
+            .wait()
+            .await
+            .map(|response| (*response).clone())
+            .map_err(wait_error),
         BeginResult::Leader(lease) => {
             let response = resolve_origin_leader(
                 &request,
