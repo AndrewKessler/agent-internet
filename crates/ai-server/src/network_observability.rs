@@ -29,13 +29,18 @@ pub struct NetworkObservabilityStore {
 
 impl NetworkObservabilityStore {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        Ok(Self { db: Mutex::new(Connection::open(path)?) })
+        Ok(Self {
+            db: Mutex::new(Connection::open(path)?),
+        })
     }
 
     /// Aggregate route state without decoding or returning signed route payloads.
     /// This is a local database view, not a claim about global network state.
     pub fn route_metrics(&self, now: i64) -> Result<RouteMetrics, String> {
-        let db = self.db.lock().map_err(|_| "observability database lock poisoned".to_string())?;
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "observability database lock poisoned".to_string())?;
         let (retained, active, expired, withdrawn): (i64, i64, i64, i64) = db
             .query_row(
                 "SELECT COUNT(*),
@@ -48,27 +53,33 @@ impl NetworkObservabilityStore {
             )
             .map_err(|error| error.to_string())?;
 
-        let mut statement = db.prepare(
-            "SELECT learned_from, COUNT(*),
-                    SUM(CASE WHEN withdrawn = 0 AND expires_at > ?1 THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN withdrawn = 0 AND expires_at <= ?1 THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN withdrawn = 1 THEN 1 ELSE 0 END),
-                    COUNT(DISTINCT origin_id)
-             FROM route_state
-             GROUP BY learned_from
-             ORDER BY learned_from",
-        ).map_err(|error| error.to_string())?;
-        let rows = statement.query_map(params![now], |row| {
-            Ok(RouteSourceMetrics {
-                learned_from: row.get(0)?,
-                retained: row.get::<_, i64>(1)? as usize,
-                active: row.get::<_, i64>(2)? as usize,
-                expired: row.get::<_, i64>(3)? as usize,
-                withdrawn: row.get::<_, i64>(4)? as usize,
-                distinct_origins: row.get::<_, i64>(5)? as usize,
+        let mut statement = db
+            .prepare(
+                "SELECT learned_from, COUNT(*),
+                        SUM(CASE WHEN withdrawn = 0 AND expires_at > ?1 THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN withdrawn = 0 AND expires_at <= ?1 THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN withdrawn = 1 THEN 1 ELSE 0 END),
+                        COUNT(DISTINCT origin_id)
+                 FROM route_state
+                 GROUP BY learned_from
+                 ORDER BY learned_from",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map(params![now], |row| {
+                Ok(RouteSourceMetrics {
+                    learned_from: row.get(0)?,
+                    retained: row.get::<_, i64>(1)? as usize,
+                    active: row.get::<_, i64>(2)? as usize,
+                    expired: row.get::<_, i64>(3)? as usize,
+                    withdrawn: row.get::<_, i64>(4)? as usize,
+                    distinct_origins: row.get::<_, i64>(5)? as usize,
+                })
             })
-        }).map_err(|error| error.to_string())?;
-        let sources = rows.map(|row| row.map_err(|error| error.to_string())).collect::<Result<Vec<_>, _>>()?;
+            .map_err(|error| error.to_string())?;
+        let sources = rows
+            .map(|row| row.map_err(|error| error.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
 
         Ok(RouteMetrics {
             retained: retained as usize,
@@ -95,20 +106,24 @@ mod tests {
             "CREATE TABLE route_state (
                 route_id TEXT, origin_id TEXT, expires_at INTEGER,
                 withdrawn INTEGER, learned_from TEXT
-            );"
-        ).unwrap();
+            );",
+        )
+        .unwrap();
         db.execute(
             "INSERT INTO route_state VALUES (?1, ?2, ?3, 0, ?4)",
             params!["r1", "origin-a", 200, "peer-b"],
-        ).unwrap();
+        )
+        .unwrap();
         db.execute(
             "INSERT INTO route_state VALUES (?1, ?2, ?3, 0, ?4)",
             params!["r2", "origin-a", 90, "peer-b"],
-        ).unwrap();
+        )
+        .unwrap();
         db.execute(
             "INSERT INTO route_state VALUES (?1, ?2, ?3, 1, ?4)",
             params!["r3", "origin-c", 300, "peer-c"],
-        ).unwrap();
+        )
+        .unwrap();
         drop(db);
 
         let store = NetworkObservabilityStore::open(&path).unwrap();
