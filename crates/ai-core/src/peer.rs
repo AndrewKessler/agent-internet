@@ -503,6 +503,16 @@ mod tests {
                 .contains("cannot be changed")
         );
 
+        let mut algorithm_change = peer(&key, PeerStatus::Approved);
+        algorithm_change.signature_algorithm = "ml-dsa-65".into();
+        algorithm_change.updated_at = 121;
+        assert!(
+            peers
+                .insert(algorithm_change)
+                .unwrap_err()
+                .contains("signature algorithm")
+        );
+
         peers.suspend("node-b", 130).unwrap();
         assert!(!peers.may_import_routes("node-b"));
         peers.revoke("node-b", 140).unwrap();
