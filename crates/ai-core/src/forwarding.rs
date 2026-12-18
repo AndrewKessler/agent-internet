@@ -1,5 +1,5 @@
-use ed25519_dalek::SigningKey;
 use crate::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
+use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -36,7 +36,9 @@ struct HopSigningPayload {
     peer_public_key: String,
 }
 
-fn default_hop_signature_algorithm() -> String { "ed25519".into() }
+fn default_hop_signature_algorithm() -> String {
+    "ed25519".into()
+}
 
 impl SignedRouteEnvelope {
     pub fn from_origin(announcement: SignedRouteAnnouncement) -> Result<Self, String> {
@@ -55,11 +57,7 @@ impl SignedRouteEnvelope {
     }
 
     /// Append this operator using the configured signature provider.
-    pub fn append_hop_with(
-        &self,
-        peer_id: &str,
-        key: &PeerSigningKey,
-    ) -> Result<Self, String> {
+    pub fn append_hop_with(&self, peer_id: &str, key: &PeerSigningKey) -> Result<Self, String> {
         self.verify()?;
         if peer_id.trim().is_empty() || peer_id.len() > 128 {
             return Err("peer_id must contain 1 to 128 characters".into());
@@ -199,7 +197,6 @@ mod tests {
         };
         SignedRouteAnnouncement::sign(announcement, key).unwrap()
     }
-
 
     #[test]
     fn ml_dsa_65_route_origin_and_forwarding_hop_verify() {
