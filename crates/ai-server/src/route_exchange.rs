@@ -612,17 +612,7 @@ mod tests {
         peer.permissions.export_routes = false;
         let registry = PeerCryptoRegistry::with_ed25519();
         let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x63; 32]).unwrap();
-        assert!(
-            build_export_batch(
-                &peer,
-                "node-b",
-                &signer,
-                &route_store,
-                1_800_000_000,
-                None,
-            )
-            .is_err()
-        );
+        assert!(build_export_batch(&peer, "node-b", &signer, &route_store, 1_800_000_000, None,).is_err());
     }
 }
 
