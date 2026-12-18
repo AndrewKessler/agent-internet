@@ -111,7 +111,10 @@ impl RouteStore {
         if withdrawal.sequence > i64::MAX as u64 {
             return Err("withdrawal sequence exceeds the supported storage range".into());
         }
-        let mut db = self.db.lock().map_err(|_| "route database lock poisoned".to_string())?;
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| "route database lock poisoned".to_string())?;
         let transaction = db.transaction().map_err(|error| error.to_string())?;
         let current: Option<(String, String, i64)> = transaction
             .query_row(
@@ -178,7 +181,10 @@ impl RouteStore {
     }
 
     pub fn retained_route_count(&self) -> Result<usize, String> {
-        let db = self.db.lock().map_err(|_| "route database lock poisoned".to_string())?;
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "route database lock poisoned".to_string())?;
         let count: i64 = db
             .query_row("SELECT COUNT(*) FROM route_state", [], |row| row.get(0))
             .map_err(|error| error.to_string())?;
