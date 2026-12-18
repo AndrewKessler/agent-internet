@@ -1,7 +1,7 @@
 //! Read-only, local-perspective network and route observability.
 use rusqlite::{Connection, params};
 use serde::Serialize;
-use std::path::Path;
+use std::{path::Path, sync::Mutex};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RouteSourceMetrics {
@@ -24,18 +24,19 @@ pub struct RouteMetrics {
 }
 
 pub struct NetworkObservabilityStore {
-    db: Connection,
+    db: Mutex<Connection>,
 }
 
 impl NetworkObservabilityStore {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        Ok(Self { db: Connection::open(path)? })
+        Ok(Self { db: Mutex::new(Connection::open(path)?) })
     }
 
     /// Aggregate route state without decoding or returning signed route payloads.
     /// This is a local database view, not a claim about global network state.
     pub fn route_metrics(&self, now: i64) -> Result<RouteMetrics, String> {
-        let (retained, active, expired, withdrawn): (i64, i64, i64, i64) = self.db
+        let db = self.db.lock().map_err(|_| "observability database lock poisoned".to_string())?;
+        let (retained, active, expired, withdrawn): (i64, i64, i64, i64) = db
             .query_row(
                 "SELECT COUNT(*),
                         COALESCE(SUM(CASE WHEN withdrawn = 0 AND expires_at > ?1 THEN 1 ELSE 0 END), 0),
@@ -47,7 +48,7 @@ impl NetworkObservabilityStore {
             )
             .map_err(|error| error.to_string())?;
 
-        let mut statement = self.db.prepare(
+        let mut statement = db.prepare(
             "SELECT learned_from, COUNT(*),
                     SUM(CASE WHEN withdrawn = 0 AND expires_at > ?1 THEN 1 ELSE 0 END),
                     SUM(CASE WHEN withdrawn = 0 AND expires_at <= ?1 THEN 1 ELSE 0 END),
