@@ -1,4 +1,9 @@
+pub mod forwarding;
+pub mod peer;
+pub mod peer_crypto;
 pub mod registry;
+pub mod route_table;
+pub mod routing;
 
 use serde::Serialize;
 

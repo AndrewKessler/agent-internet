@@ -2,7 +2,7 @@
 
 Agent Internet is a discovery and routing layer for autonomous agents and MCP services.
 
-## Current milestone: M2 controlled beta deployment
+## Current milestone: M3 federated routing
 
 The M1 signed registry foundation has been deployed to the Contabo Ubuntu VPS at:
 
@@ -119,6 +119,10 @@ Optional `constraints` is a URL-encoded JSON object. Discovery matches the reque
 
 M2 deployment assets and the verified Contabo deployment record are in [deploy/README.md](deploy/README.md). The guide covers the dedicated systemd service, loopback-only API binding, Nginx reverse proxy, HTTPS via Certbot, daily SQLite backups, operational checks, updates and rollback.
 
-## Scope boundaries
+## M3 federated routing
 
-Federation, BGP-like routing, semantic search, post-quantum signatures, Lineage notarisation, and payments are deliberately outside M1.
+M3 is the next protocol milestone. It will connect independently operated Agent Internet nodes through configured peer relationships and signed route exchange. The intended capabilities include route announcements, authenticated withdrawals, multi-hop propagation, multiple candidate routes, local routing policy, and federated service resolution.
+
+The M3 work establishes signed route announcements, withdrawals, in-memory candidate routes, and forwarding-chain verification. The membership, peer trust, neighbour-selection, and bounded routing-state design is now documented in [the M3 federated routing design](docs/m3-federated-routing.md) and [the membership and routing-state design](docs/m3-membership-and-routing-state.md). The M3 protocol and implementation are not yet complete.
+
+Semantic search, post-quantum signature migration, Lineage notarisation, payments, and full BGP interoperability remain outside M3.

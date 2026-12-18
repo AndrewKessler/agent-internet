@@ -1,12 +1,17 @@
+mod peer_sessions;
+mod peer_store;
+mod route_store;
+
 use ai_core::HealthResponse;
+use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
 use ai_core::registry::{
     RegistryEntry, Revocation, ServiceRecord, SignedRevocation, SignedServiceRecord,
 };
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::StatusCode,
-    routing::{get, post},
+    http::{HeaderMap, StatusCode},
+    routing::{get, post, put},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -24,10 +29,45 @@ use uuid::Uuid;
 #[derive(Clone)]
 struct AppState {
     db: Arc<Mutex<Connection>>,
+    peer_store: Arc<peer_store::PeerStore>,
+    _route_store: Arc<route_store::RouteStore>,
+    peer_sessions: Arc<peer_sessions::PeerSessions>,
+    crypto_registry: Arc<PeerCryptoRegistry>,
+    local_signer: Option<Arc<PeerSigningKey>>,
+    node_id: Option<String>,
+    admin_token: Option<Arc<Vec<u8>>>,
 }
 
 impl AppState {
     fn open(path: &FsPath) -> rusqlite::Result<Self> {
+        Self::open_with_admin_token(path, None)
+    }
+
+    fn open_with_admin_token(path: &FsPath, admin_token: Option<String>) -> rusqlite::Result<Self> {
+        Self::open_with_identity(path, admin_token, None)
+    }
+
+    fn open_with_identity(
+        path: &FsPath,
+        admin_token: Option<String>,
+        node_id: Option<String>,
+    ) -> rusqlite::Result<Self> {
+        Self::open_with_peer_crypto(
+            path,
+            admin_token,
+            node_id,
+            None,
+            PeerCryptoRegistry::with_builtin_providers(),
+        )
+    }
+
+    fn open_with_peer_crypto(
+        path: &FsPath,
+        admin_token: Option<String>,
+        node_id: Option<String>,
+        local_signer: Option<PeerSigningKey>,
+        crypto_registry: PeerCryptoRegistry,
+    ) -> rusqlite::Result<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)
@@ -47,8 +87,17 @@ impl AppState {
              CREATE UNIQUE INDEX IF NOT EXISTS registry_active_name
                  ON registry(name) WHERE revoked_at IS NULL;",
         )?;
+        let peer_store = peer_store::PeerStore::open(path)?;
+        let route_store = route_store::RouteStore::open(path)?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
+            peer_store: Arc::new(peer_store),
+            _route_store: Arc::new(route_store),
+            peer_sessions: Arc::new(peer_sessions::PeerSessions::new()),
+            crypto_registry: Arc::new(crypto_registry),
+            local_signer: local_signer.map(Arc::new),
+            node_id,
+            admin_token: admin_token.map(|token| Arc::new(token.into_bytes())),
         })
     }
 
@@ -409,6 +458,293 @@ async fn discover(
     Ok(Json(matches))
 }
 
+#[derive(Debug, Deserialize)]
+struct CreatePeerRequest {
+    peer_id: String,
+    #[serde(default = "default_peer_signature_algorithm")]
+    signature_algorithm: String,
+    public_key: String,
+    endpoint: String,
+    #[serde(default)]
+    permissions: ai_core::peer::PeerPermissions,
+    max_imported_routes: u32,
+}
+
+fn default_peer_signature_algorithm() -> String {
+    "ed25519".into()
+}
+
+#[derive(Debug, Deserialize)]
+struct SetPeerStatusRequest {
+    status: ai_core::peer::PeerStatus,
+}
+
+fn authorize_operator(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
+    let expected = state.admin_token.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "operator management is not configured",
+        )
+    })?;
+    let supplied = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "operator bearer token required"))?
+        .as_bytes();
+
+    let mut difference = expected.len() ^ supplied.len();
+    let max_len = expected.len().max(supplied.len());
+    for index in 0..max_len {
+        difference |= usize::from(
+            expected.get(index).copied().unwrap_or(0) ^ supplied.get(index).copied().unwrap_or(0),
+        );
+    }
+    if difference != 0 {
+        return Err(error(
+            StatusCode::UNAUTHORIZED,
+            "invalid operator bearer token",
+        ));
+    }
+    Ok(())
+}
+
+async fn list_peers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ai_core::peer::PeerRecord>>, (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    state.peer_store.list().map(Json).map_err(internal_error)
+}
+
+async fn create_peer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CreatePeerRequest>,
+) -> Result<(StatusCode, Json<ai_core::peer::PeerRecord>), (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    let timestamp = now();
+    let peer = ai_core::peer::PeerRecord {
+        peer_id: request.peer_id,
+        signature_algorithm: request.signature_algorithm,
+        public_key: request.public_key,
+        endpoint: request.endpoint,
+        status: ai_core::peer::PeerStatus::Pending,
+        permissions: request.permissions,
+        max_imported_routes: request.max_imported_routes,
+        created_at: timestamp,
+        updated_at: timestamp,
+    };
+    peer.validate()
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    state
+        .crypto_registry
+        .provider(&peer.signature_algorithm)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    let endpoint = Url::parse(&peer.endpoint).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "peer endpoint must be a valid HTTPS URL",
+        )
+    })?;
+    if endpoint.scheme() != "https" || endpoint.host_str().is_none() {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "peer endpoint must be an HTTPS URL with a host",
+        ));
+    }
+    if state
+        .peer_store
+        .get(&peer.peer_id)
+        .map_err(internal_error)?
+        .is_some()
+    {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "peer identity is already configured",
+        ));
+    }
+    state
+        .peer_store
+        .insert(&peer)
+        .map_err(|message| error(StatusCode::CONFLICT, message))?;
+    Ok((StatusCode::CREATED, Json(peer)))
+}
+
+#[derive(Debug, Deserialize)]
+struct PeerChallengeRequest {
+    peer_id: String,
+}
+
+async fn issue_peer_challenge(
+    State(state): State<AppState>,
+    Json(request): Json<PeerChallengeRequest>,
+) -> Result<Json<ai_core::peer::PeerChallenge>, (StatusCode, Json<ErrorResponse>)> {
+    let local_id = state.node_id.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_ID must be configured before peer sessions can be established",
+        )
+    })?;
+    let peer = state
+        .peer_store
+        .get(&request.peer_id)
+        .map_err(internal_error)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "peer not found"))?;
+    let signer = state.local_signer.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_PRIVATE_KEY_PATH must be configured",
+        )
+    })?;
+    state
+        .peer_sessions
+        .issue_challenge(local_id, signer, &peer, now())
+        .map(Json)
+        .map_err(|message| error(StatusCode::FORBIDDEN, message))
+}
+
+async fn complete_peer_session(
+    State(state): State<AppState>,
+    Json(proof): Json<ai_core::peer::PeerProof>,
+) -> Result<Json<peer_sessions::PeerSessionCredential>, (StatusCode, Json<ErrorResponse>)> {
+    let peer = state
+        .peer_store
+        .get(&proof.peer_id)
+        .map_err(internal_error)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "peer not found"))?;
+    state
+        .peer_sessions
+        .complete(&proof, &peer, &state.crypto_registry, now())
+        .map(Json)
+        .map_err(|message| error(StatusCode::UNAUTHORIZED, message))
+}
+
+#[derive(Debug, Serialize)]
+struct PeerHandshakeResponse {
+    proof: ai_core::peer::PeerProof,
+    session: peer_sessions::PeerSessionCredential,
+}
+
+async fn respond_to_peer_challenge(
+    State(state): State<AppState>,
+    Json(challenge): Json<ai_core::peer::PeerChallenge>,
+) -> Result<Json<PeerHandshakeResponse>, (StatusCode, Json<ErrorResponse>)> {
+    let local_id = state.node_id.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_ID must be configured",
+        )
+    })?;
+    let signer = state.local_signer.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_PRIVATE_KEY_PATH must be configured",
+        )
+    })?;
+    let challenger = state
+        .peer_store
+        .get(&challenge.challenger_id)
+        .map_err(internal_error)?
+        .ok_or_else(|| {
+            error(
+                StatusCode::NOT_FOUND,
+                "challenge issuer is not a configured peer",
+            )
+        })?;
+    let proof = ai_core::peer::PeerAuthenticator::respond_to_challenge(
+        &challenge,
+        local_id,
+        signer,
+        &challenger,
+        &state.crypto_registry,
+        now(),
+    )
+    .map_err(|message| error(StatusCode::UNAUTHORIZED, message))?;
+    let session = state
+        .peer_sessions
+        .issue_authenticated_session(&challenger, now())
+        .map_err(|message| error(StatusCode::FORBIDDEN, message))?;
+    Ok(Json(PeerHandshakeResponse { proof, session }))
+}
+
+async fn get_peer_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<peer_sessions::PeerSessionInfo>, (StatusCode, Json<ErrorResponse>)> {
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or_else(|| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "peer session bearer token required",
+            )
+        })?;
+    let session = state
+        .peer_sessions
+        .authenticate(token, now())
+        .map_err(internal_error)?
+        .ok_or_else(|| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "peer session is invalid or expired",
+            )
+        })?;
+    let peer = state
+        .peer_store
+        .get(&session.peer_id)
+        .map_err(internal_error)?;
+    if !peer.is_some_and(|peer| peer.status == ai_core::peer::PeerStatus::Approved) {
+        state
+            .peer_sessions
+            .revoke_peer_sessions(&session.peer_id)
+            .map_err(internal_error)?;
+        return Err(error(
+            StatusCode::UNAUTHORIZED,
+            "peer is no longer approved",
+        ));
+    }
+    Ok(Json(session))
+}
+
+async fn set_peer_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(peer_id): Path<String>,
+    Json(request): Json<SetPeerStatusRequest>,
+) -> Result<Json<ai_core::peer::PeerRecord>, (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    if request.status == ai_core::peer::PeerStatus::Pending {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "pending is only assigned when a peer is first registered",
+        ));
+    }
+    let updated = state
+        .peer_store
+        .set_status(&peer_id, request.status, now())
+        .map_err(|message| {
+            let status = if message == "peer not found" {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::CONFLICT
+            };
+            error(status, message)
+        })?;
+    if updated.status != ai_core::peer::PeerStatus::Approved {
+        state
+            .peer_sessions
+            .revoke_peer_sessions(&peer_id)
+            .map_err(internal_error)?;
+    }
+    Ok(Json(updated))
+}
+
 fn app(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -417,6 +753,12 @@ fn app(state: AppState) -> Router {
         .route("/v1/registry/{id}/revoke", post(revoke))
         .route("/v1/resolve", get(resolve_by_name))
         .route("/v1/discover", get(discover))
+        .route("/v1/admin/peers", get(list_peers).post(create_peer))
+        .route("/v1/admin/peers/{peer_id}/status", put(set_peer_status))
+        .route("/v1/peer/session/challenge", post(issue_peer_challenge))
+        .route("/v1/peer/session/verify", post(complete_peer_session))
+        .route("/v1/peer/session/respond", post(respond_to_peer_challenge))
+        .route("/v1/peer/session", get(get_peer_session))
         .with_state(state)
 }
 
@@ -424,8 +766,37 @@ fn app(state: AppState) -> Router {
 async fn main() {
     let database_path =
         env::var("DATABASE_PATH").unwrap_or_else(|_| "data/agent-internet.sqlite3".into());
-    let state =
-        AppState::open(FsPath::new(&database_path)).expect("Failed to open registry database");
+    let admin_token = env::var("ADMIN_TOKEN").ok();
+    if admin_token.as_ref().is_some_and(|token| token.len() < 32) {
+        panic!("ADMIN_TOKEN must contain at least 32 characters");
+    }
+    let node_id = env::var("NODE_ID").ok();
+    let allowed_algorithms = env::var("NODE_ALLOWED_SIGNATURE_ALGORITHMS")
+        .unwrap_or_else(|_| "ed25519,ml-dsa-65".into());
+    let allowed_algorithms: Vec<&str> = allowed_algorithms
+        .split(',')
+        .map(str::trim)
+        .filter(|algorithm| !algorithm.is_empty())
+        .collect();
+    let crypto_registry = PeerCryptoRegistry::with_algorithms(&allowed_algorithms)
+        .expect("NODE_ALLOWED_SIGNATURE_ALGORITHMS contains an unsupported or empty algorithm set");
+    let local_signer = env::var("NODE_PRIVATE_KEY_PATH").ok().map(|path| {
+        let algorithm = env::var("NODE_SIGNATURE_ALGORITHM").unwrap_or_else(|_| "ed25519".into());
+        let secret_hex =
+            std::fs::read_to_string(path).expect("Failed to read NODE_PRIVATE_KEY_PATH");
+        let secret = hex::decode(secret_hex.trim())
+            .expect("Node private key file must contain hexadecimal key material");
+        PeerSigningKey::from_secret(&crypto_registry, &algorithm, secret)
+            .expect("Configured node signature algorithm/key is unsupported or invalid")
+    });
+    let state = AppState::open_with_peer_crypto(
+        FsPath::new(&database_path),
+        admin_token,
+        node_id,
+        local_signer,
+        crypto_registry,
+    )
+    .expect("Failed to open registry database");
     let application = app(state);
     let port = env::var("PORT")
         .ok()
@@ -501,6 +872,236 @@ mod tests {
             serde_json::from_slice(&bytes).unwrap()
         };
         (status, value)
+    }
+
+    async fn send_bearer(
+        router: Router,
+        method: &str,
+        uri: String,
+        token: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"));
+        if body.is_some() {
+            builder = builder.header("content-type", "application/json");
+        }
+        let request = builder
+            .body(
+                body.map(|value| Body::from(value.to_string()))
+                    .unwrap_or_else(Body::empty),
+            )
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn peer_operator_api_requires_token_and_controls_peer_lifecycle() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("registry.sqlite3");
+        let token = "test-operator-token-with-more-than-32-characters";
+        let state = AppState::open_with_admin_token(&path, Some(token.into())).unwrap();
+        let router = app(state);
+        let (status, _) = send(router.clone(), "GET", "/v1/admin/peers".into(), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, _) = send_bearer(
+            router.clone(),
+            "GET",
+            "/v1/admin/peers".into(),
+            "wrong-token",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let key = SigningKey::from_bytes(&[121u8; 32]);
+        let request = serde_json::json!({
+            "peer_id": "node-b",
+            "public_key": hex::encode(key.verifying_key().to_bytes()),
+            "endpoint": "https://node-b.example.test",
+            "max_imported_routes": 250
+        });
+        let (status, created) = send_bearer(
+            router.clone(),
+            "POST",
+            "/v1/admin/peers".into(),
+            token,
+            Some(request),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(created["status"], "pending");
+
+        let (status, listed) =
+            send_bearer(router.clone(), "GET", "/v1/admin/peers".into(), token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+
+        let (status, approved) = send_bearer(
+            router.clone(),
+            "PUT",
+            "/v1/admin/peers/node-b/status".into(),
+            token,
+            Some(serde_json::json!({"status":"approved"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(approved["status"], "approved");
+
+        let (status, _) = send_bearer(
+            router,
+            "PUT",
+            "/v1/admin/peers/node-b/status".into(),
+            token,
+            Some(serde_json::json!({"status":"revoked"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn peer_session_handshake_mutually_authenticates_both_nodes() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let key_a = SigningKey::from_bytes(&[160u8; 32]);
+        let key_b = SigningKey::from_bytes(&[161u8; 32]);
+        let signer_a =
+            PeerSigningKey::from_secret(&registry, "ed25519", key_a.to_bytes().to_vec()).unwrap();
+        let signer_b =
+            PeerSigningKey::from_secret(&registry, "ed25519", key_b.to_bytes().to_vec()).unwrap();
+
+        let state_a = AppState::open_with_peer_crypto(
+            &directory.path().join("node-a.sqlite3"),
+            None,
+            Some("node-a".into()),
+            Some(signer_a),
+            registry.clone(),
+        )
+        .unwrap();
+        let state_b = AppState::open_with_peer_crypto(
+            &directory.path().join("node-b.sqlite3"),
+            None,
+            Some("node-b".into()),
+            Some(signer_b),
+            registry,
+        )
+        .unwrap();
+
+        let peer_b = ai_core::peer::PeerRecord {
+            peer_id: "node-b".into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: hex::encode(key_b.verifying_key().to_bytes()),
+            endpoint: "https://node-b.example.test".into(),
+            status: ai_core::peer::PeerStatus::Approved,
+            permissions: Default::default(),
+            max_imported_routes: 100,
+            created_at: now(),
+            updated_at: now(),
+        };
+        let peer_a = ai_core::peer::PeerRecord {
+            peer_id: "node-a".into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: hex::encode(key_a.verifying_key().to_bytes()),
+            endpoint: "https://node-a.example.test".into(),
+            status: ai_core::peer::PeerStatus::Approved,
+            permissions: Default::default(),
+            max_imported_routes: 100,
+            created_at: now(),
+            updated_at: now(),
+        };
+        state_a.peer_store.insert(&peer_b).unwrap();
+        state_b.peer_store.insert(&peer_a).unwrap();
+
+        // A signs a challenge addressed to B. B verifies A's signature against
+        // its own approved peer record, then signs the response with B's key.
+        let (status, challenge_value) = send(
+            app(state_a.clone()),
+            "POST",
+            "/v1/peer/session/challenge".into(),
+            Some(serde_json::json!({"peer_id":"node-b"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let challenge: ai_core::peer::PeerChallenge =
+            serde_json::from_value(challenge_value).unwrap();
+
+        let (status, proof_value) = send(
+            app(state_b.clone()),
+            "POST",
+            "/v1/peer/session/respond".into(),
+            Some(serde_json::to_value(&challenge).unwrap()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let proof: ai_core::peer::PeerProof =
+            serde_json::from_value(proof_value["proof"].clone()).unwrap();
+        let reciprocal_token = proof_value["session"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(proof_value["session"]["peer_id"], "node-a");
+        let (status, reciprocal_session) = send_bearer(
+            app(state_b),
+            "GET",
+            "/v1/peer/session".into(),
+            &reciprocal_token,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(reciprocal_session["peer_id"], "node-a");
+
+        // A verifies B's proof against its approved peer record and creates
+        // a session. Both identities have now been authenticated.
+        let (status, credential) = send(
+            app(state_a.clone()),
+            "POST",
+            "/v1/peer/session/verify".into(),
+            Some(serde_json::to_value(&proof).unwrap()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(credential["peer_id"], "node-b");
+        let token = credential["token"].as_str().unwrap().to_string();
+
+        let (status, session) = send_bearer(
+            app(state_a.clone()),
+            "GET",
+            "/v1/peer/session".into(),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(session["peer_id"], "node-b");
+
+        let (status, _) = send(
+            app(state_a.clone()),
+            "POST",
+            "/v1/peer/session/verify".into(),
+            Some(serde_json::to_value(&proof).unwrap()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        state_a
+            .peer_store
+            .set_status("node-b", ai_core::peer::PeerStatus::Suspended, now())
+            .unwrap();
+        let (status, _) =
+            send_bearer(app(state_a), "GET", "/v1/peer/session".into(), &token, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

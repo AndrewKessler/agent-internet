@@ -96,6 +96,10 @@ sudo tee /etc/agent-internet/agent-internet.env >/dev/null <<'EOF'
 HOST=127.0.0.1
 PORT=3001
 DATABASE_PATH=/var/lib/agent-internet/registry.sqlite3
+# Stable, unique local node identity used in peer authentication challenges
+NODE_ID=node-a
+# Generate a unique value with: openssl rand -hex 32
+ADMIN_TOKEN=REPLACE_WITH_A_UNIQUE_64_CHARACTER_HEX_SECRET
 EOF
 sudo chown root:root /etc/agent-internet/agent-internet.env
 sudo chmod 0600 /etc/agent-internet/agent-internet.env
@@ -202,6 +206,93 @@ Expected listener arrangement:
 - Nginx: public TCP 80/443.
 - Agent Internet: `127.0.0.1:3001`.
 - No public listener on TCP 3001.
+
+## Operator peer management (M3)
+
+The M3 peer-management API is protected by a dedicated bearer token. It is separate from public service registration and is not enabled unless `ADMIN_TOKEN` is configured.
+
+Before enabling these endpoints, replace the placeholder in the root-only environment file with a unique secret generated on the server:
+
+```bash
+openssl rand -hex 32
+sudo nano /etc/agent-internet/agent-internet.env
+sudo chmod 0600 /etc/agent-internet/agent-internet.env
+sudo chown root:root /etc/agent-internet/agent-internet.env
+sudo systemctl restart agent-internet
+```
+
+Never commit or paste the token into source control, shell history, issue trackers, or logs. Use HTTPS for remote administration and restrict access to the operator endpoints at the network or reverse-proxy layer where practical.
+
+Authenticated endpoints:
+
+- `GET /v1/admin/peers` — list configured peers.
+- `POST /v1/admin/peers` — register a peer; new peers always enter the pending state.
+- `PUT /v1/admin/peers/{peer_id}/status` — approve, suspend, or revoke a peer.
+
+Send the token as `Authorization: Bearer <ADMIN_TOKEN>`. Missing or incorrect tokens are rejected. If `ADMIN_TOKEN` is not configured, these endpoints return service unavailable. A peer's public key cannot be changed through ordinary peer updates, and a revoked peer cannot be reactivated.
+
+Example request body for peer registration:
+
+```json
+{
+  "peer_id": "node-b",
+  "signature_algorithm": "ed25519",
+  "public_key": "<hex-encoded-public-key-for-the-selected-algorithm>",
+  "endpoint": "https://node-b.example.net",
+  "max_imported_routes": 500,
+  "permissions": {
+    "import_routes": true,
+    "export_routes": true,
+    "membership_gossip": false
+  }
+}
+```
+
+This is an initial single-token operator control, not multi-user administration or a full access-control system. Protect the secret as a root-only credential and rotate it by updating the environment file and restarting the service. Do not deploy this M3 branch to the existing VPS until the full milestone has been reviewed and explicitly approved.
+
+
+## M3 peer identity and mutual authentication
+
+Each node needs a stable `NODE_ID`, a local signing algorithm, and a private-key seed file readable only by the service account:
+
+- `NODE_ID`: unique stable node identity.
+- `NODE_SIGNATURE_ALGORITHM`: provider identifier; `ed25519` or `ml-dsa-65`.
+- `NODE_PRIVATE_KEY_PATH`: path to a file containing the private seed as hexadecimal text. Both Ed25519 and ML-DSA-65 use a 32-byte seed (64 hexadecimal characters). Set file ownership to the service account and permissions to `0600`.
+- `NODE_ALLOWED_SIGNATURE_ALGORITHMS`: comma-separated allow-list, e.g. `ed25519,ml-dsa-65` or `ml-dsa-65` for PQ-only peer signatures. If omitted, both built-in providers are enabled.
+
+Example environment entries:
+
+```ini
+NODE_ID=node-a
+NODE_SIGNATURE_ALGORITHM=ed25519
+NODE_PRIVATE_KEY_PATH=/etc/agent-internet/node-signing-key.hex
+```
+
+For a PQ-only peer-authentication configuration, use:
+
+```ini
+NODE_SIGNATURE_ALGORITHM=ml-dsa-65
+NODE_ALLOWED_SIGNATURE_ALGORITHMS=ml-dsa-65
+NODE_PRIVATE_KEY_PATH=/etc/agent-internet/node-signing-key.hex
+```
+
+Do not put private key material directly in the environment file. Generate the seed using a cryptographically secure random generator and provision it through a secure channel. Keep a protected offline backup and define key rotation before public federation.
+
+The peer signature layer uses a provider registry. Wire messages and configured peer records carry algorithm identifiers; key derivation and signature verification are delegated to the matching provider. Built-in providers are Ed25519 and FIPS 204 ML-DSA-65. The allowed set is controlled by `NODE_ALLOWED_SIGNATURE_ALGORITHMS` (comma-separated, e.g. `ed25519,ml-dsa-65` or `ml-dsa-65` for PQ-only peer signatures). Unknown or disallowed algorithms fail closed; there is no negotiation fallback. ML-DSA-65 uses a 32-byte seed, a 1,952-byte public key and a 3,309-byte signature. The RustCrypto implementation has not been independently audited; treat this as PQ-capable implementation work, not an audited production security claim.
+
+### Mutual challenge-response
+
+Both nodes must have each other configured as approved peers, including each other's signature algorithm and public key.
+
+1. Node A calls `POST /v1/peer/session/challenge` with B's peer ID. A signs the challenge using its configured local signing key.
+2. A sends the signed challenge to B's `POST /v1/peer/session/respond` endpoint over HTTPS.
+3. B verifies A's challenge signature against A's locally configured approved-peer record, checks identity and expiry, signs a proof with B's own key, and creates a five-minute session credential for A.
+4. B returns both the proof and B-issued session credential to A. A can use that credential when making authenticated requests to B.
+5. A sends the proof to `POST /v1/peer/session/verify`. A verifies B's signature against B's configured peer record and creates its own five-minute session credential for B.
+
+This authenticates A to B through the signed challenge and B to A through the signed response. Both nodes receive their own local session credential for the other peer. Challenges are one-time, expire after 60 seconds, and bind both identities, algorithm identifiers, the protocol version, and a fresh nonce. Session credentials are in-memory and short-lived.
+
+The API flow is mutually authenticated at the application-signature level, but the bearer credential is not yet cryptographically bound to a particular TLS connection. All peer endpoints must remain behind the trusted HTTPS reverse proxy. Do not send challenges, proofs, or session credentials over plaintext HTTP.
 
 ## 9. Public registration model
 
