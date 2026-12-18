@@ -262,15 +262,13 @@ mod tests {
         SignedRouteWithdrawal::sign(value, key).unwrap()
     }
 
-
     #[test]
     fn ml_dsa_route_signature_algorithm_persists_across_reopen() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pq-routes.sqlite3");
         let now = 1_800_000_000;
         let registry = PeerCryptoRegistry::with_builtin_providers();
-        let signer =
-            PeerSigningKey::from_secret(&registry, "ml-dsa-65", vec![0x71; 32]).unwrap();
+        let signer = PeerSigningKey::from_secret(&registry, "ml-dsa-65", vec![0x71; 32]).unwrap();
         let route = RouteAnnouncement {
             route_id: Uuid::from_u128(71),
             service_name: "pq.weather".into(),
