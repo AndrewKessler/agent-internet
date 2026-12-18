@@ -187,7 +187,9 @@ impl NeighbourStore {
             .filter(|peer| {
                 peer.status == PeerStatus::Approved
                     && peer.peer_id != local_peer_id
-                    && (peer.permissions.import_routes || peer.permissions.export_routes)
+                    && (peer.permissions.import_routes
+                        || peer.permissions.export_routes
+                        || peer.permissions.membership_gossip)
             })
             .map(|peer| peer.peer_id.clone())
             .collect();
@@ -350,6 +352,22 @@ mod tests {
         );
         let second = store.refresh(&peers, "local-node", 101).unwrap();
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn membership_gossip_permission_alone_makes_peer_eligible() {
+        let directory = tempdir().unwrap();
+        let store =
+            NeighbourStore::open(&directory.path().join("membership-only.sqlite3")).unwrap();
+        let mut membership_peer = peer("membership-node", PeerStatus::Approved);
+        membership_peer.permissions.import_routes = false;
+        membership_peer.permissions.export_routes = false;
+        membership_peer.permissions.membership_gossip = true;
+
+        let active = store
+            .refresh(&[membership_peer], "local-node", 100)
+            .unwrap();
+        assert_eq!(active, vec!["membership-node"]);
     }
 
     #[test]

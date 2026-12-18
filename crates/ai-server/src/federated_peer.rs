@@ -687,6 +687,7 @@ mod network_tests {
     use super::*;
     use crate::{
         federated_resolution::FederatedResolveCoordinator,
+        membership_store::MembershipStore,
         neighbour_store::NeighbourStore,
         peer_sessions::PeerSessions,
         peer_store::PeerStore,
@@ -791,6 +792,9 @@ mod network_tests {
         let neighbour_store_b = Arc::new(
             NeighbourStore::open(&directory.path().join("node-b-neighbours.sqlite3")).unwrap(),
         );
+        let membership_store_b = Arc::new(
+            MembershipStore::open(&directory.path().join("node-b-membership.sqlite3")).unwrap(),
+        );
         neighbour_store_a
             .refresh(std::slice::from_ref(&peer_b), "node-a", now)
             .unwrap();
@@ -827,6 +831,7 @@ mod network_tests {
         let coordinator_b = Arc::new(FederatedResolveCoordinator::new());
         let server_peer_store = peer_store_b.clone();
         let server_route_store = route_store_b.clone();
+        let server_membership_store = membership_store_b.clone();
         let server_neighbour_store = neighbour_store_b.clone();
         let server_registry = registry.clone();
         let server_signer = signer_b.clone();
@@ -851,6 +856,7 @@ mod network_tests {
                 channel,
                 server_peer_store,
                 server_route_store,
+                server_membership_store,
                 server_registry,
                 "node-b",
                 server_signer,
@@ -962,6 +968,9 @@ mod network_tests {
         let neighbour_store_b = Arc::new(
             NeighbourStore::open(&directory.path().join("three-b-neighbours.sqlite3")).unwrap(),
         );
+        let membership_store_b = Arc::new(
+            MembershipStore::open(&directory.path().join("three-b-membership.sqlite3")).unwrap(),
+        );
         let neighbour_store_c = Arc::new(
             NeighbourStore::open(&directory.path().join("three-c-neighbours.sqlite3")).unwrap(),
         );
@@ -1010,8 +1019,12 @@ mod network_tests {
         let coordinator_b = Arc::new(FederatedResolveCoordinator::new());
         let coordinator_c = Arc::new(FederatedResolveCoordinator::new());
 
+        let c_membership_store = Arc::new(
+            MembershipStore::open(&directory.path().join("node-c-membership.sqlite3")).unwrap(),
+        );
         let c_peer_store = peer_store_c.clone();
         let c_route_store = route_store_c.clone();
+        let c_membership_store_task = c_membership_store.clone();
         let c_neighbour_store = neighbour_store_c.clone();
         let c_registry = registry.clone();
         let c_signer = signer_c.clone();
@@ -1036,6 +1049,7 @@ mod network_tests {
                 channel,
                 c_peer_store,
                 c_route_store,
+                c_membership_store_task,
                 c_registry,
                 "node-c",
                 c_signer,
@@ -1050,6 +1064,7 @@ mod network_tests {
 
         let b_peer_store = peer_store_b.clone();
         let b_route_store = route_store_b.clone();
+        let b_membership_store = membership_store_b.clone();
         let b_neighbour_store = neighbour_store_b.clone();
         let b_registry = registry.clone();
         let b_signer = signer_b.clone();
@@ -1074,6 +1089,7 @@ mod network_tests {
                 channel,
                 b_peer_store,
                 b_route_store,
+                b_membership_store,
                 b_registry,
                 "node-b",
                 b_signer,

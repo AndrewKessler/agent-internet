@@ -1,6 +1,11 @@
 //! Authenticated route exchange over hybrid TLS peer channels.
 
 use crate::{
+    membership_store::{
+        MAX_MEMBERSHIP_CANDIDATES_PER_BATCH, MEMBERSHIP_GOSSIP_PROTOCOL_VERSION,
+        MembershipCandidateAdvertisement, MembershipGossipAck, MembershipGossipRequest,
+        MembershipStore,
+    },
     peer_sessions::PeerSessions,
     peer_store::PeerStore,
     peer_transport::{
@@ -225,10 +230,121 @@ fn truncate_reason(reason: String) -> String {
     reason.chars().take(256).collect()
 }
 
+/// Apply candidate hints from an authenticated neighbour. Candidates are
+/// retained separately from trusted peer configuration and require operator
+/// review before they can become neighbours.
+pub fn apply_membership_gossip(
+    authenticated_peer_id: &str,
+    request: &MembershipGossipRequest,
+    peer_store: &PeerStore,
+    membership_store: &MembershipStore,
+    crypto_registry: &PeerCryptoRegistry,
+    local_peer_id: &str,
+    now: i64,
+) -> Result<MembershipGossipAck, String> {
+    request.validate_bounds()?;
+    let advertiser = peer_store
+        .get(authenticated_peer_id)?
+        .ok_or_else(|| "membership advertiser is no longer configured".to_string())?;
+    if advertiser.status != PeerStatus::Approved || !advertiser.permissions.membership_gossip {
+        return Err("membership advertiser is not approved for membership gossip".into());
+    }
+
+    let mut ack = MembershipGossipAck {
+        protocol_version: MEMBERSHIP_GOSSIP_PROTOCOL_VERSION,
+        accepted: 0,
+        rejected: Vec::new(),
+    };
+    for (index, candidate) in request.candidates.iter().enumerate() {
+        let result = if candidate.peer_id == local_peer_id {
+            Err("local node identity is not a membership candidate".to_string())
+        } else if peer_store.get(&candidate.peer_id)?.is_some() {
+            // Already configured peers are not duplicated in the candidate queue.
+            Ok(())
+        } else {
+            membership_store.record(candidate, authenticated_peer_id, now, crypto_registry)
+        };
+        match result {
+            Ok(()) => ack.accepted += 1,
+            Err(reason) => {
+                ack.rejected
+                    .push(crate::membership_store::RejectedMembershipCandidate {
+                        index,
+                        reason: truncate_reason(reason),
+                    })
+            }
+        }
+    }
+    Ok(ack)
+}
+
+pub async fn sync_membership_with_peer(
+    peer: &PeerRecord,
+    local_peer_id: &str,
+    local_signer: &PeerSigningKey,
+    sessions: &PeerSessions,
+    peer_store: &PeerStore,
+    crypto_registry: &PeerCryptoRegistry,
+    client_config: Arc<rustls::ClientConfig>,
+    now: i64,
+) -> Result<MembershipGossipAck, String> {
+    if peer.status != PeerStatus::Approved || !peer.permissions.membership_gossip {
+        return Err("peer is not approved for membership gossip".into());
+    }
+    let candidates = peer_store
+        .list()?
+        .into_iter()
+        .filter(|candidate| {
+            candidate.peer_id != local_peer_id
+                && candidate.peer_id != peer.peer_id
+                && candidate.status == PeerStatus::Approved
+        })
+        .take(MAX_MEMBERSHIP_CANDIDATES_PER_BATCH)
+        .map(|candidate| MembershipCandidateAdvertisement {
+            peer_id: candidate.peer_id,
+            signature_algorithm: candidate.signature_algorithm,
+            public_key: candidate.public_key,
+            endpoint: candidate.endpoint,
+        })
+        .collect();
+    let request = MembershipGossipRequest {
+        protocol_version: MEMBERSHIP_GOSSIP_PROTOCOL_VERSION,
+        candidates,
+    };
+    request.validate_bounds()?;
+    let mut channel = connect_and_authenticate_peer(
+        peer,
+        local_peer_id,
+        local_signer,
+        sessions,
+        crypto_registry,
+        client_config,
+        now,
+    )
+    .await?;
+    write_peer_frame(
+        channel.stream_mut(),
+        &PeerWireMessage::MembershipGossipRequest(request),
+    )
+    .await?;
+    let message: PeerWireMessage = read_peer_frame(channel.stream_mut()).await?;
+    let ack = match message {
+        PeerWireMessage::MembershipGossipResponse(ack) => ack,
+        _ => return Err("peer returned an unexpected response to membership gossip".into()),
+    };
+    if ack.protocol_version != MEMBERSHIP_GOSSIP_PROTOCOL_VERSION
+        || ack.accepted + ack.rejected.len() > MAX_MEMBERSHIP_CANDIDATES_PER_BATCH
+    {
+        return Err("membership-gossip acknowledgement is invalid".into());
+    }
+    Ok(ack)
+}
+
 pub async fn handle_inbound_route_exchange<T>(
     mut channel: AuthenticatedPeerChannel<T>,
     peer_store: Arc<PeerStore>,
     route_store: Arc<RouteStore>,
+    membership_store: Arc<MembershipStore>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     local_peer_id: &str,
     local_signer: Arc<PeerSigningKey>,
@@ -258,6 +374,22 @@ where
             )
             .await
         }
+        PeerWireMessage::MembershipGossipRequest(request) => {
+            let ack = apply_membership_gossip(
+                channel.peer_id(),
+                &request,
+                &peer_store,
+                &membership_store,
+                &crypto_registry,
+                local_peer_id,
+                unix_now(),
+            )?;
+            write_peer_frame(
+                channel.stream_mut(),
+                &PeerWireMessage::MembershipGossipResponse(ack),
+            )
+            .await
+        }
         PeerWireMessage::FederatedResolveRequest(request) => {
             crate::federated_peer::handle_inbound_resolve(
                 channel,
@@ -279,6 +411,9 @@ where
         }
         PeerWireMessage::FederatedResolveResponse(_) => {
             Err("unexpected federated-resolution response on inbound peer channel".into())
+        }
+        PeerWireMessage::MembershipGossipResponse(_) => {
+            Err("unexpected membership-gossip response on inbound peer channel".into())
         }
     }
 }
@@ -327,6 +462,12 @@ pub async fn sync_with_peer(
                 "received a federated-resolution response while awaiting route sync".into(),
             );
         }
+        PeerWireMessage::MembershipGossipRequest(_) => {
+            return Err("received a membership-gossip request while awaiting route sync".into());
+        }
+        PeerWireMessage::MembershipGossipResponse(_) => {
+            return Err("received a membership-gossip response while awaiting route sync".into());
+        }
     };
     if ack.protocol_version != ROUTE_EXCHANGE_PROTOCOL_VERSION
         || ack.next_cursor != batch.next_cursor
@@ -345,6 +486,7 @@ pub async fn run_peer_listener(
     local_signer: Arc<PeerSigningKey>,
     peer_store: Arc<PeerStore>,
     route_store: Arc<RouteStore>,
+    membership_store: Arc<MembershipStore>,
     neighbour_store: Arc<crate::neighbour_store::NeighbourStore>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     sessions: Arc<PeerSessions>,
@@ -371,6 +513,7 @@ pub async fn run_peer_listener(
         let local_signer = local_signer.clone();
         let peer_store = peer_store.clone();
         let route_store = route_store.clone();
+        let membership_store = membership_store.clone();
         let neighbour_store = neighbour_store.clone();
         let crypto_registry = crypto_registry.clone();
         let sessions = sessions.clone();
@@ -397,6 +540,7 @@ pub async fn run_peer_listener(
                     channel,
                     peer_store,
                     route_store,
+                    membership_store,
                     crypto_registry,
                     &local_peer_id,
                     local_signer,
@@ -462,48 +606,68 @@ pub async fn run_peer_sync_loop(
         for peer in peers.into_iter().filter(|peer| {
             active_ids.contains(&peer.peer_id)
                 && peer.status == PeerStatus::Approved
-                && peer.permissions.export_routes
+                && (peer.permissions.export_routes || peer.permissions.membership_gossip)
         }) {
-            let cursor = cursors.get(&peer.peer_id).cloned().unwrap_or(None);
-            let result = sync_with_peer(
-                &peer,
-                &local_peer_id,
-                &local_signer,
-                &sessions,
-                &route_store,
-                &crypto_registry,
-                client_config.clone(),
-                unix_now(),
-                cursor,
-            )
-            .await;
-            match result {
-                Ok(ack) => {
-                    cursors.insert(peer.peer_id.clone(), ack.next_cursor.clone());
-                    if let Err(error) = neighbour_store.record_success(&peer.peer_id, unix_now()) {
-                        eprintln!(
-                            "Could not update neighbour success for {}: {error}",
-                            peer.peer_id
-                        );
+            if peer.permissions.export_routes {
+                let cursor = cursors.get(&peer.peer_id).cloned().unwrap_or(None);
+                let result = sync_with_peer(
+                    &peer,
+                    &local_peer_id,
+                    &local_signer,
+                    &sessions,
+                    &route_store,
+                    &crypto_registry,
+                    client_config.clone(),
+                    unix_now(),
+                    cursor,
+                )
+                .await;
+                match result {
+                    Ok(ack) => {
+                        cursors.insert(peer.peer_id.clone(), ack.next_cursor.clone());
+                        if let Err(error) =
+                            neighbour_store.record_success(&peer.peer_id, unix_now())
+                        {
+                            eprintln!(
+                                "Could not update neighbour success for {}: {error}",
+                                peer.peer_id
+                            );
+                        }
+                        if ack.rejected_announcements.len() + ack.rejected_withdrawals.len() > 0 {
+                            eprintln!(
+                                "Route sync with {} accepted {}/{} announcements and {}/{} withdrawals",
+                                peer.peer_id,
+                                ack.accepted_announcements,
+                                ack.accepted_announcements + ack.rejected_announcements.len(),
+                                ack.accepted_withdrawals,
+                                ack.accepted_withdrawals + ack.rejected_withdrawals.len()
+                            );
+                        }
                     }
-                    if ack.rejected_announcements.len() + ack.rejected_withdrawals.len() > 0 {
-                        eprintln!(
-                            "Route sync with {} accepted {}/{} announcements and {}/{} withdrawals",
-                            peer.peer_id,
-                            ack.accepted_announcements,
-                            ack.accepted_announcements + ack.rejected_announcements.len(),
-                            ack.accepted_withdrawals,
-                            ack.accepted_withdrawals + ack.rejected_withdrawals.len()
-                        );
+                    Err(error) => {
+                        if let Err(store_error) =
+                            neighbour_store.record_failure(&peer.peer_id, unix_now(), &error)
+                        {
+                            eprintln!("Could not update neighbour failure state: {store_error}");
+                        }
+                        eprintln!("Route sync with {} failed: {error}", peer.peer_id);
                     }
                 }
-                Err(error) => {
-                    if let Err(store_error) =
-                        neighbour_store.record_failure(&peer.peer_id, unix_now(), &error)
-                    {
-                        eprintln!("Could not update neighbour failure state: {store_error}");
-                    }
-                    eprintln!("Route sync with {} failed: {error}", peer.peer_id);
+            }
+            if peer.permissions.membership_gossip {
+                if let Err(error) = sync_membership_with_peer(
+                    &peer,
+                    &local_peer_id,
+                    &local_signer,
+                    &sessions,
+                    &peer_store,
+                    &crypto_registry,
+                    client_config.clone(),
+                    unix_now(),
+                )
+                .await
+                {
+                    eprintln!("Membership gossip with {} failed: {error}", peer.peer_id);
                 }
             }
         }
@@ -556,6 +720,73 @@ mod tests {
             expires_at: now + 3600,
         };
         SignedRouteAnnouncement::sign(announcement, key).unwrap()
+    }
+
+    #[test]
+    fn membership_gossip_records_candidates_without_trusting_them() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("membership-node.sqlite3");
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let advertiser_key = SigningKey::from_bytes(&[201u8; 32]);
+        let mut advertiser = peer_record(&advertiser_key, "node-a");
+        advertiser.permissions.membership_gossip = true;
+        let peer_store = PeerStore::open(&database).unwrap();
+        peer_store.insert(&advertiser).unwrap();
+        let membership_store = MembershipStore::open(&database).unwrap();
+        let candidate_key = SigningKey::from_bytes(&[202u8; 32]);
+        let request = MembershipGossipRequest {
+            protocol_version: MEMBERSHIP_GOSSIP_PROTOCOL_VERSION,
+            candidates: vec![MembershipCandidateAdvertisement {
+                peer_id: "node-c".into(),
+                signature_algorithm: "ed25519".into(),
+                public_key: hex::encode(candidate_key.verifying_key().to_bytes()),
+                endpoint: "https://node-c.example.test:9443".into(),
+            }],
+        };
+
+        let ack = apply_membership_gossip(
+            "node-a",
+            &request,
+            &peer_store,
+            &membership_store,
+            &registry,
+            "node-b",
+            1_800_000_000,
+        )
+        .unwrap();
+        assert_eq!(ack.accepted, 1);
+        assert!(ack.rejected.is_empty());
+        assert!(peer_store.get("node-c").unwrap().is_none());
+        assert_eq!(membership_store.list(1_800_000_000).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn membership_gossip_requires_explicit_peer_permission() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("membership-denied.sqlite3");
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let advertiser_key = SigningKey::from_bytes(&[203u8; 32]);
+        let advertiser = peer_record(&advertiser_key, "node-a");
+        let peer_store = PeerStore::open(&database).unwrap();
+        peer_store.insert(&advertiser).unwrap();
+        let membership_store = MembershipStore::open(&database).unwrap();
+        let request = MembershipGossipRequest {
+            protocol_version: MEMBERSHIP_GOSSIP_PROTOCOL_VERSION,
+            candidates: Vec::new(),
+        };
+        assert!(
+            apply_membership_gossip(
+                "node-a",
+                &request,
+                &peer_store,
+                &membership_store,
+                &registry,
+                "node-b",
+                1_800_000_000,
+            )
+            .unwrap_err()
+            .contains("not approved for membership gossip")
+        );
     }
 
     #[test]
