@@ -52,7 +52,13 @@ impl AppState {
         admin_token: Option<String>,
         node_id: Option<String>,
     ) -> rusqlite::Result<Self> {
-        Self::open_with_peer_crypto(path, admin_token, node_id, None, PeerCryptoRegistry::with_ed25519())
+        Self::open_with_peer_crypto(
+            path,
+            admin_token,
+            node_id,
+            None,
+            PeerCryptoRegistry::with_ed25519(),
+        )
     }
 
     fn open_with_peer_crypto(
@@ -625,7 +631,10 @@ async fn respond_to_peer_challenge(
     Json(challenge): Json<ai_core::peer::PeerChallenge>,
 ) -> Result<Json<PeerHandshakeResponse>, (StatusCode, Json<ErrorResponse>)> {
     let local_id = state.node_id.as_deref().ok_or_else(|| {
-        error(StatusCode::SERVICE_UNAVAILABLE, "NODE_ID must be configured")
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_ID must be configured",
+        )
     })?;
     let signer = state.local_signer.as_deref().ok_or_else(|| {
         error(
@@ -956,18 +965,10 @@ mod tests {
         let registry = PeerCryptoRegistry::with_ed25519();
         let key_a = SigningKey::from_bytes(&[160u8; 32]);
         let key_b = SigningKey::from_bytes(&[161u8; 32]);
-        let signer_a = PeerSigningKey::from_secret(
-            &registry,
-            "ed25519",
-            key_a.to_bytes().to_vec(),
-        )
-        .unwrap();
-        let signer_b = PeerSigningKey::from_secret(
-            &registry,
-            "ed25519",
-            key_b.to_bytes().to_vec(),
-        )
-        .unwrap();
+        let signer_a =
+            PeerSigningKey::from_secret(&registry, "ed25519", key_a.to_bytes().to_vec()).unwrap();
+        let signer_b =
+            PeerSigningKey::from_secret(&registry, "ed25519", key_b.to_bytes().to_vec()).unwrap();
 
         let state_a = AppState::open_with_peer_crypto(
             &directory.path().join("node-a.sqlite3"),
@@ -1087,14 +1088,8 @@ mod tests {
             .peer_store
             .set_status("node-b", ai_core::peer::PeerStatus::Suspended, now())
             .unwrap();
-        let (status, _) = send_bearer(
-            app(state_a),
-            "GET",
-            "/v1/peer/session".into(),
-            &token,
-            None,
-        )
-        .await;
+        let (status, _) =
+            send_bearer(app(state_a), "GET", "/v1/peer/session".into(), &token, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
