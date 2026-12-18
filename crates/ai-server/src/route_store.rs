@@ -1,7 +1,7 @@
 use ai_core::{
     forwarding::SignedRouteEnvelope,
     peer::{PeerRecord, PeerStatus},
-    peer_crypto::{PeerCryptoRegistry, PeerSigningKey},
+    peer_crypto::PeerCryptoRegistry,
     route_table::RouteUpdate,
     routing::{SignedRouteAnnouncement, SignedRouteWithdrawal},
 };
@@ -35,7 +35,9 @@ impl RouteStore {
                  PRIMARY KEY (route_id, origin_id)
              );
              CREATE INDEX IF NOT EXISTS route_state_service_active
-                 ON route_state(service_name, withdrawn, expires_at);",
+                 ON route_state(service_name, withdrawn, expires_at);
+             CREATE INDEX IF NOT EXISTS route_state_learned_from_active
+                 ON route_state(learned_from, withdrawn, expires_at);",
         )?;
         let columns = {
             let mut statement = db.prepare("PRAGMA table_info(route_state)")?;
@@ -430,8 +432,11 @@ impl RouteStore {
         if peer.status != PeerStatus::Approved || !peer.permissions.import_routes {
             return Err("peer is not approved to import route withdrawals".into());
         }
-        if signed.withdrawal.origin_id != peer.peer_id {
-            return Err("only the route origin may withdraw it in this protocol version".into());
+        if signed.withdrawal.origin_id != peer.peer_id
+            || signed.withdrawal.origin_public_key != peer.public_key
+            || signed.withdrawal.origin_signature_algorithm != peer.signature_algorithm
+        {
+            return Err("only the configured route origin may withdraw it in this protocol version".into());
         }
         let db = self
             .db
