@@ -143,14 +143,17 @@ mod tests {
     fn bootstrap_rejects_unapproved_and_does_not_overwrite_existing_state() {
         let directory = tempdir().unwrap();
         let path = directory.path().join("bootstrap.json");
-        let store = crate::peer_store::PeerStore::open(&directory.path().join("peers.sqlite3"))
-            .unwrap();
+        let store =
+            crate::peer_store::PeerStore::open(&directory.path().join("peers.sqlite3")).unwrap();
         let registry = PeerCryptoRegistry::with_ed25519();
         let key = SigningKey::from_bytes(&[43; 32]);
         let mut peer = approved_peer("bootstrap-b", &key);
         peer.status = PeerStatus::Pending;
-        fs::write(&path, serde_json::to_vec(&serde_json::json!({"peers":[peer]})).unwrap())
-            .unwrap();
+        fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({"peers":[peer]})).unwrap(),
+        )
+        .unwrap();
         assert!(load_bootstrap_peers(&path, &store, &registry).is_err());
         assert!(store.list().unwrap().is_empty());
 
