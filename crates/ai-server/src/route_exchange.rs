@@ -371,7 +371,12 @@ mod tests {
         }
     }
 
-    fn signed_route(key: &SigningKey, origin_id: &str, route_id: u128, now: i64) -> SignedRouteAnnouncement {
+    fn signed_route(
+        key: &SigningKey,
+        origin_id: &str,
+        route_id: u128,
+        now: i64,
+    ) -> SignedRouteAnnouncement {
         let announcement = RouteAnnouncement {
             route_id: Uuid::from_u128(route_id),
             service_name: "weather.lookup".into(),
@@ -419,7 +424,10 @@ mod tests {
         .unwrap();
         assert_eq!(ack.accepted_announcements, 1);
         assert!(ack.rejected_announcements.is_empty());
-        assert_eq!(route_store.candidates("weather.lookup", now).unwrap().len(), 1);
+        assert_eq!(
+            route_store.candidates("weather.lookup", now).unwrap().len(),
+            1
+        );
     }
 
     #[test]
@@ -432,9 +440,13 @@ mod tests {
             PeerSigningKey::from_secret(&local_registry, "ed25519", vec![0x62; 32]).unwrap();
         let source_peer = peer_record(&origin_key, "node-a");
         let route_store = RouteStore::open(&database).unwrap();
-        let envelope =
-            SignedRouteEnvelope::from_origin(signed_route(&origin_key, "node-a", 182, 1_800_000_000))
-                .unwrap();
+        let envelope = SignedRouteEnvelope::from_origin(signed_route(
+            &origin_key,
+            "node-a",
+            182,
+            1_800_000_000,
+        ))
+        .unwrap();
         route_store
             .apply_envelope(
                 &envelope,
@@ -456,10 +468,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(batch.announcements.len(), 1);
-        assert_eq!(
-            batch.announcements[0].immediate_advertiser().0,
-            "node-b"
-        );
+        assert_eq!(batch.announcements[0].immediate_advertiser().0, "node-b");
         batch.announcements[0].verify().unwrap();
 
         let reflected = build_export_batch(
@@ -502,12 +511,8 @@ mod tests {
         let mut peer = peer_record(&key, "node-c");
         peer.permissions.export_routes = false;
         let registry = PeerCryptoRegistry::with_ed25519();
-        let signer =
-            PeerSigningKey::from_secret(&registry, "ed25519", vec![0x63; 32]).unwrap();
-        assert!(
-            build_export_batch(&peer, "node-b", &signer, &route_store, 1_800_000_000)
-                .is_err()
-        );
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x63; 32]).unwrap();
+        assert!(build_export_batch(&peer, "node-b", &signer, &route_store, 1_800_000_000).is_err());
     }
 }
 
