@@ -285,12 +285,10 @@ impl ChannelBoundPeerProof {
         }
         let supplied = hex::decode(&self.exporter_binding)
             .map_err(|_| "channel exporter binding must be hexadecimal".to_string())?;
-        let difference = supplied
-            .iter()
-            .zip(expected_exporter_binding.iter())
-            .fold(supplied.len() ^ expected_exporter_binding.len(), |acc, (a, b)| {
-                acc | usize::from(a ^ b)
-            });
+        let difference = supplied.iter().zip(expected_exporter_binding.iter()).fold(
+            supplied.len() ^ expected_exporter_binding.len(),
+            |acc, (a, b)| acc | usize::from(a ^ b),
+        );
         if difference != 0 {
             return Err("peer proof is bound to a different TLS connection".into());
         }
