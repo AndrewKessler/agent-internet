@@ -168,7 +168,8 @@ impl FederatedResolveResponse {
             return Err("federated resolve responder identity does not match the peer".into());
         }
         if self.response_path.len() > MAX_FEDERATED_RESOLVE_PATH
-            || self.response_path.first() != Some(&request.requester_id)
+            || self.response_path.len() <= request.visited_nodes.len()
+            || !self.response_path.starts_with(&request.visited_nodes)
             || self.response_path.last() != Some(&self.responder_id)
         {
             return Err("federated resolve response path is invalid".into());
