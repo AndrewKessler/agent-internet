@@ -6,7 +6,7 @@
 use ai_core::peer_crypto::PeerCryptoRegistry;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Mutex};
+use std::{collections::HashSet, path::Path, sync::Mutex};
 use url::Url;
 
 pub const MEMBERSHIP_GOSSIP_PROTOCOL_VERSION: u16 = 1;
@@ -34,6 +34,9 @@ impl MembershipCandidateAdvertisement {
             .map_err(|_| "candidate public key must be hexadecimal".to_string())?;
         if key.is_empty() || key.len() > 16_384 {
             return Err("candidate public key has an invalid encoded size".into());
+        }
+        if self.endpoint.trim().is_empty() || self.endpoint.len() > 2048 {
+            return Err("candidate endpoint must contain 1 to 2048 characters".into());
         }
         let endpoint = Url::parse(&self.endpoint)
             .map_err(|_| "candidate endpoint must be a valid HTTPS URL".to_string())?;
@@ -72,6 +75,12 @@ impl MembershipGossipRequest {
         }
         if self.candidates.len() > MAX_MEMBERSHIP_CANDIDATES_PER_BATCH {
             return Err("membership-gossip batch exceeds the candidate limit".into());
+        }
+        let mut peer_ids = HashSet::new();
+        for candidate in &self.candidates {
+            if !peer_ids.insert(&candidate.peer_id) {
+                return Err("membership-gossip batch contains duplicate peer identities".into());
+            }
         }
         Ok(())
     }
