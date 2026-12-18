@@ -2,6 +2,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
+use crate::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
 
 pub const MAX_ROUTE_TTL_SECS: i64 = 24 * 60 * 60;
 pub const MAX_CLOCK_SKEW_SECS: i64 = 5 * 60;
@@ -19,6 +20,8 @@ pub struct RouteAnnouncement {
     #[serde(default = "empty_object")]
     pub constraints: Value,
     pub origin_id: String,
+    #[serde(default = "default_route_signature_algorithm")]
+    pub origin_signature_algorithm: String,
     pub origin_public_key: String,
     pub sequence: u64,
     pub issued_at: i64,
@@ -34,22 +37,31 @@ pub struct SignedRouteAnnouncement {
 impl SignedRouteAnnouncement {
     pub fn sign(announcement: RouteAnnouncement, key: &SigningKey) -> Result<Self, String> {
         verify_origin_key(&announcement.origin_public_key, key)?;
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", key.to_bytes().to_vec())?;
+        Self::sign_with(announcement, &signer)
+    }
+
+    pub fn sign_with(mut announcement: RouteAnnouncement, key: &PeerSigningKey) -> Result<Self, String> {
+        if announcement.origin_public_key != key.public_key_hex()? {
+            return Err("signing key does not match origin_public_key".into());
+        }
+        announcement.origin_signature_algorithm = key.algorithm().to_string();
         let bytes = serde_jcs::to_vec(&announcement)
             .map_err(|error| format!("could not canonicalize route announcement: {error}"))?;
-        let signature = key.sign(&bytes);
-        Ok(Self {
-            announcement,
-            signature: hex::encode(signature.to_bytes()),
-        })
+        Ok(Self { announcement, signature: key.sign_hex(&bytes)? })
     }
 
     pub fn verify(&self) -> Result<(), String> {
-        let key = decode_verifying_key(&self.announcement.origin_public_key)?;
-        let signature = decode_signature(&self.signature)?;
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        let provider = registry.provider(&self.announcement.origin_signature_algorithm)?;
+        let public_key = hex::decode(&self.announcement.origin_public_key)
+            .map_err(|_| "origin public key must be hexadecimal".to_string())?;
+        let signature = hex::decode(&self.signature)
+            .map_err(|_| "route announcement signature must be hexadecimal".to_string())?;
         let bytes = serde_jcs::to_vec(&self.announcement)
             .map_err(|error| format!("could not canonicalize route announcement: {error}"))?;
-        key.verify(&bytes, &signature)
-            .map_err(|_| "route announcement signature verification failed".to_string())
+        provider.verify(&public_key, &bytes, &signature)
     }
 
     pub fn validate_at(&self, now: i64) -> Result<(), String> {
@@ -95,6 +107,8 @@ pub struct RouteWithdrawal {
     pub route_id: Uuid,
     pub service_name: String,
     pub origin_id: String,
+    #[serde(default = "default_route_signature_algorithm")]
+    pub origin_signature_algorithm: String,
     pub origin_public_key: String,
     pub sequence: u64,
     pub withdrawn_at: i64,
@@ -109,22 +123,31 @@ pub struct SignedRouteWithdrawal {
 impl SignedRouteWithdrawal {
     pub fn sign(withdrawal: RouteWithdrawal, key: &SigningKey) -> Result<Self, String> {
         verify_origin_key(&withdrawal.origin_public_key, key)?;
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", key.to_bytes().to_vec())?;
+        Self::sign_with(withdrawal, &signer)
+    }
+
+    pub fn sign_with(mut withdrawal: RouteWithdrawal, key: &PeerSigningKey) -> Result<Self, String> {
+        if withdrawal.origin_public_key != key.public_key_hex()? {
+            return Err("signing key does not match origin_public_key".into());
+        }
+        withdrawal.origin_signature_algorithm = key.algorithm().to_string();
         let bytes = serde_jcs::to_vec(&withdrawal)
             .map_err(|error| format!("could not canonicalize route withdrawal: {error}"))?;
-        let signature = key.sign(&bytes);
-        Ok(Self {
-            withdrawal,
-            signature: hex::encode(signature.to_bytes()),
-        })
+        Ok(Self { withdrawal, signature: key.sign_hex(&bytes)? })
     }
 
     pub fn verify(&self) -> Result<(), String> {
-        let key = decode_verifying_key(&self.withdrawal.origin_public_key)?;
-        let signature = decode_signature(&self.signature)?;
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        let provider = registry.provider(&self.withdrawal.origin_signature_algorithm)?;
+        let public_key = hex::decode(&self.withdrawal.origin_public_key)
+            .map_err(|_| "origin public key must be hexadecimal".to_string())?;
+        let signature = hex::decode(&self.signature)
+            .map_err(|_| "route withdrawal signature must be hexadecimal".to_string())?;
         let bytes = serde_jcs::to_vec(&self.withdrawal)
             .map_err(|error| format!("could not canonicalize route withdrawal: {error}"))?;
-        key.verify(&bytes, &signature)
-            .map_err(|_| "route withdrawal signature verification failed".to_string())
+        provider.verify(&public_key, &bytes, &signature)
     }
 
     pub fn validate_at(&self, now: i64) -> Result<(), String> {
@@ -144,6 +167,10 @@ impl SignedRouteWithdrawal {
         }
         Ok(())
     }
+}
+
+fn default_route_signature_algorithm() -> String {
+    "ed25519".into()
 }
 
 fn empty_object() -> Value {
@@ -187,6 +214,7 @@ mod tests {
             capabilities: vec!["weather".into(), "forecast".into()],
             constraints: serde_json::json!({"region":"global"}),
             origin_id: "operator-a".into(),
+            origin_signature_algorithm: "ed25519".into(),
             origin_public_key: hex::encode(key.verifying_key().to_bytes()),
             sequence: 1,
             issued_at: now,
