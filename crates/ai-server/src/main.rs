@@ -1,5 +1,5 @@
-mod peer_sessions;
 mod neighbour_store;
+mod peer_sessions;
 mod peer_store;
 mod peer_transport;
 mod route_exchange;
@@ -558,7 +558,11 @@ async fn list_neighbours(
     headers: HeaderMap,
 ) -> Result<Json<Vec<neighbour_store::NeighbourRecord>>, (StatusCode, Json<ErrorResponse>)> {
     authorize_operator(&state, &headers)?;
-    state.neighbour_store.list().map(Json).map_err(internal_error)
+    state
+        .neighbour_store
+        .list()
+        .map(Json)
+        .map_err(internal_error)
 }
 
 async fn create_peer(
