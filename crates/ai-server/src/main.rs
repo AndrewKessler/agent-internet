@@ -1607,7 +1607,8 @@ mod tests {
             "/v1/admin/peers".into(),
             token,
             Some(request),
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::CREATED);
 
         let (status, _) = send_bearer(
@@ -1616,7 +1617,8 @@ mod tests {
             "/v1/admin/peers/node-ops/status".into(),
             token,
             Some(serde_json::json!({"status":"approved"})),
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
 
         let (status, retry) = send_bearer(
@@ -1625,7 +1627,8 @@ mod tests {
             "/v1/admin/neighbours/node-ops/retry".into(),
             token,
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(retry["active"], false);
         assert_eq!(retry["consecutive_failures"], 0);
@@ -1636,7 +1639,8 @@ mod tests {
             "/v1/admin/peer-health".into(),
             token,
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(health[0]["peer"]["status"], "approved");
         assert_eq!(health[0]["neighbour"]["active"], false);
@@ -1647,9 +1651,13 @@ mod tests {
             "/v1/admin/peer-audit?limit=20".into(),
             token,
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
-        let actions: Vec<&str> = audit.as_array().unwrap().iter()
+        let actions: Vec<&str> = audit
+            .as_array()
+            .unwrap()
+            .iter()
             .map(|event| event["action"].as_str().unwrap())
             .collect();
         assert!(actions.contains(&"peer_created"));
@@ -1661,7 +1669,8 @@ mod tests {
             "GET",
             "/v1/admin/peer-audit".into(),
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
