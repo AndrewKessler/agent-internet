@@ -384,9 +384,10 @@ impl RouteStore {
             )
             .map_err(|error| error.to_string())?;
         let rows = statement
-            .query_map(params![now, exclude_peer_id, limit as i64, offset as i64], |row| {
-                row.get::<_, String>(0)
-            })
+            .query_map(
+                params![now, exclude_peer_id, limit as i64, offset as i64],
+                |row| row.get::<_, String>(0),
+            )
             .map_err(|error| error.to_string())?;
         rows.map(|row| {
             let payload = row.map_err(|error| error.to_string())?;
