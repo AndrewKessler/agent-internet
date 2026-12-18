@@ -345,6 +345,172 @@ pub async fn run_peer_sync_loop(
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ai_core::{
+        peer::PeerPermissions,
+        routing::{RouteAnnouncement, SignedRouteAnnouncement},
+    };
+    use ed25519_dalek::SigningKey;
+    use serde_json::json;
+    use tempfile::tempdir;
+    use uuid::Uuid;
+
+    fn peer_record(key: &SigningKey, peer_id: &str) -> PeerRecord {
+        PeerRecord {
+            peer_id: peer_id.into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: hex::encode(key.verifying_key().to_bytes()),
+            endpoint: format!("https://{peer_id}.example.test"),
+            status: PeerStatus::Approved,
+            permissions: PeerPermissions::default(),
+            max_imported_routes: 10,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    fn signed_route(key: &SigningKey, origin_id: &str, route_id: u128, now: i64) -> SignedRouteAnnouncement {
+        let announcement = RouteAnnouncement {
+            route_id: Uuid::from_u128(route_id),
+            service_name: "weather.lookup".into(),
+            endpoint: format!("https://{origin_id}.example.test/mcp"),
+            capabilities: vec!["weather".into()],
+            constraints: json!({"region":"global"}),
+            origin_id: origin_id.into(),
+            origin_signature_algorithm: "ed25519".into(),
+            origin_public_key: hex::encode(key.verifying_key().to_bytes()),
+            sequence: 1,
+            issued_at: now,
+            expires_at: now + 3600,
+        };
+        SignedRouteAnnouncement::sign(announcement, key).unwrap()
+    }
+
+    #[test]
+    fn inbound_batch_checks_peer_and_imports_signed_envelopes() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("node-b.sqlite3");
+        let peer_key = SigningKey::from_bytes(&[181u8; 32]);
+        let peer = peer_record(&peer_key, "node-a");
+        let peer_store = PeerStore::open(&database).unwrap();
+        peer_store.insert(&peer).unwrap();
+        let route_store = RouteStore::open(&database).unwrap();
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let now = 1_800_000_000;
+        let envelope =
+            SignedRouteEnvelope::from_origin(signed_route(&peer_key, "node-a", 181, now)).unwrap();
+        let batch = RouteExchangeBatch {
+            protocol_version: ROUTE_EXCHANGE_PROTOCOL_VERSION,
+            announcements: vec![envelope],
+            withdrawals: Vec::new(),
+        };
+
+        let ack = apply_inbound_batch(
+            "node-a",
+            &batch,
+            &peer_store,
+            &route_store,
+            &registry,
+            "node-b",
+            now,
+        )
+        .unwrap();
+        assert_eq!(ack.accepted_announcements, 1);
+        assert!(ack.rejected_announcements.is_empty());
+        assert_eq!(route_store.candidates("weather.lookup", now).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn export_adds_local_forwarding_hop_and_does_not_reflect_to_source() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("node-b.sqlite3");
+        let origin_key = SigningKey::from_bytes(&[182u8; 32]);
+        let local_registry = PeerCryptoRegistry::with_ed25519();
+        let local_signer =
+            PeerSigningKey::from_secret(&local_registry, "ed25519", vec![0x62; 32]).unwrap();
+        let source_peer = peer_record(&origin_key, "node-a");
+        let route_store = RouteStore::open(&database).unwrap();
+        let envelope =
+            SignedRouteEnvelope::from_origin(signed_route(&origin_key, "node-a", 182, 1_800_000_000))
+                .unwrap();
+        route_store
+            .apply_envelope(
+                &envelope,
+                &source_peer,
+                "node-b",
+                &local_registry,
+                1_800_000_000,
+            )
+            .unwrap();
+
+        let destination_key = SigningKey::from_bytes(&[183u8; 32]);
+        let destination = peer_record(&destination_key, "node-c");
+        let batch = build_export_batch(
+            &destination,
+            "node-b",
+            &local_signer,
+            &route_store,
+            1_800_000_000,
+        )
+        .unwrap();
+        assert_eq!(batch.announcements.len(), 1);
+        assert_eq!(
+            batch.announcements[0].immediate_advertiser().0,
+            "node-b"
+        );
+        batch.announcements[0].verify().unwrap();
+
+        let reflected = build_export_batch(
+            &source_peer,
+            "node-b",
+            &local_signer,
+            &route_store,
+            1_800_000_000,
+        )
+        .unwrap();
+        assert!(reflected.announcements.is_empty());
+    }
+
+    #[test]
+    fn route_batch_limits_and_export_permissions_are_enforced() {
+        let oversized = RouteExchangeBatch {
+            protocol_version: ROUTE_EXCHANGE_PROTOCOL_VERSION,
+            announcements: Vec::new(),
+            withdrawals: vec![
+                SignedRouteWithdrawal {
+                    withdrawal: ai_core::routing::RouteWithdrawal {
+                        route_id: Uuid::new_v4(),
+                        service_name: "s".into(),
+                        origin_id: "n".into(),
+                        origin_signature_algorithm: "ed25519".into(),
+                        origin_public_key: "00".into(),
+                        sequence: 1,
+                        withdrawn_at: 1,
+                    },
+                    signature: "00".into(),
+                };
+                MAX_ROUTE_ITEMS_PER_BATCH + 1
+            ],
+        };
+        assert!(oversized.validate_bounds().is_err());
+
+        let directory = tempdir().unwrap();
+        let route_store = RouteStore::open(&directory.path().join("empty.sqlite3")).unwrap();
+        let key = SigningKey::from_bytes(&[184u8; 32]);
+        let mut peer = peer_record(&key, "node-c");
+        peer.permissions.export_routes = false;
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let signer =
+            PeerSigningKey::from_secret(&registry, "ed25519", vec![0x63; 32]).unwrap();
+        assert!(
+            build_export_batch(&peer, "node-b", &signer, &route_store, 1_800_000_000)
+                .is_err()
+        );
+    }
+}
+
 pub fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
