@@ -302,7 +302,6 @@ pub async fn verify_candidate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
     use rustls::{RootCertStore, pki_types::PrivateKeyDer};
     use tokio::{net::TcpListener, time::Duration};
     use tokio_rustls::TlsAcceptor;
