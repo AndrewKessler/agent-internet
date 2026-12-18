@@ -1025,14 +1025,30 @@ mod tests {
             serde_json::from_value(challenge_value).unwrap();
 
         let (status, proof_value) = send(
-            app(state_b),
+            app(state_b.clone()),
             "POST",
             "/v1/peer/session/respond".into(),
             Some(serde_json::to_value(&challenge).unwrap()),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let proof: ai_core::peer::PeerProof = serde_json::from_value(proof_value).unwrap();
+        let proof: ai_core::peer::PeerProof =
+            serde_json::from_value(proof_value["proof"].clone()).unwrap();
+        let reciprocal_token = proof_value["session"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(proof_value["session"]["peer_id"], "node-a");
+        let (status, reciprocal_session) = send_bearer(
+            app(state_b),
+            "GET",
+            "/v1/peer/session".into(),
+            &reciprocal_token,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(reciprocal_session["peer_id"], "node-a");
 
         // A verifies B's proof against its approved peer record and creates
         // a session. Both identities have now been authenticated.
