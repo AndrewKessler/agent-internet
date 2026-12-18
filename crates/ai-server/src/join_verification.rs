@@ -13,9 +13,8 @@ use ai_core::{
     peer_crypto::{PeerCryptoRegistry, PeerSigningKey},
 };
 use serde::{Deserialize, Serialize};
-use std::{net::TcpStream as StdTcpStream, sync::Arc};
+use std::sync::Arc;
 use tokio::{net::TcpStream, time::{Duration, timeout}};
-use tokio_rustls::TlsConnector;
 use rustls::pki_types::ServerName;
 use url::Url;
 use uuid::Uuid;
