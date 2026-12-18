@@ -182,8 +182,8 @@ mod tests {
     fn bootstrap_rejects_duplicate_ids_and_non_https_endpoints() {
         let directory = tempdir().unwrap();
         let path = directory.path().join("bootstrap.json");
-        let store = crate::peer_store::PeerStore::open(&directory.path().join("peers.sqlite3"))
-            .unwrap();
+        let store =
+            crate::peer_store::PeerStore::open(&directory.path().join("peers.sqlite3")).unwrap();
         let registry = PeerCryptoRegistry::with_ed25519();
         let key = SigningKey::from_bytes(&[44; 32]);
         let peer = approved_peer("bootstrap-c", &key);
