@@ -1,6 +1,7 @@
 mod bootstrap;
 mod federated_peer;
 mod federated_resolution;
+mod membership_store;
 mod neighbour_store;
 mod peer_sessions;
 mod peer_store;
@@ -43,6 +44,7 @@ struct AppState {
     peer_store: Arc<peer_store::PeerStore>,
     route_store: Arc<route_store::RouteStore>,
     neighbour_store: Arc<neighbour_store::NeighbourStore>,
+    membership_store: Arc<membership_store::MembershipStore>,
     federated_coordinator: Arc<federated_resolution::FederatedResolveCoordinator>,
     peer_client_config: Option<Arc<rustls::ClientConfig>>,
     peer_sessions: Arc<peer_sessions::PeerSessions>,
@@ -104,11 +106,13 @@ impl AppState {
         let peer_store = peer_store::PeerStore::open(path)?;
         let route_store = route_store::RouteStore::open(path)?;
         let neighbour_store = neighbour_store::NeighbourStore::open(path)?;
+        let membership_store = membership_store::MembershipStore::open(path)?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             peer_store: Arc::new(peer_store),
             route_store: Arc::new(route_store),
             neighbour_store: Arc::new(neighbour_store),
+            membership_store: Arc::new(membership_store),
             federated_coordinator: Arc::new(
                 federated_resolution::FederatedResolveCoordinator::new(),
             ),
@@ -576,6 +580,18 @@ async fn list_neighbours(
         .map_err(internal_error)
 }
 
+async fn list_membership_candidates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<membership_store::MembershipCandidateRecord>>, (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    state
+        .membership_store
+        .list(now())
+        .map(Json)
+        .map_err(internal_error)
+}
+
 async fn create_peer(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1036,6 +1052,7 @@ fn app(state: AppState) -> Router {
         )
         .route("/v1/admin/peers", get(list_peers).post(create_peer))
         .route("/v1/admin/neighbours", get(list_neighbours))
+        .route("/v1/admin/membership/candidates", get(list_membership_candidates))
         .route("/v1/admin/peers/{peer_id}/status", put(set_peer_status))
         .route("/v1/peer/session/challenge", post(issue_peer_challenge))
         .route("/v1/peer/session/verify", post(complete_peer_session))
@@ -1119,6 +1136,7 @@ async fn main() {
         .expect("Could not load hybrid peer TLS server configuration");
         let peer_store = state.peer_store.clone();
         let route_store = state.route_store.clone();
+        let membership_store = state.membership_store.clone();
         let neighbour_store = state.neighbour_store.clone();
         let crypto_registry = state.crypto_registry.clone();
         let sessions = state.peer_sessions.clone();
@@ -1132,6 +1150,7 @@ async fn main() {
                 local_signer,
                 peer_store,
                 route_store,
+                membership_store,
                 neighbour_store,
                 crypto_registry,
                 sessions,
@@ -1164,6 +1183,7 @@ async fn main() {
             state.peer_sessions.clone(),
             state.peer_store.clone(),
             state.route_store.clone(),
+            state.membership_store.clone(),
             state.neighbour_store.clone(),
             state.crypto_registry.clone(),
             client_config,
