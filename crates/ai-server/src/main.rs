@@ -7,8 +7,8 @@ use ai_core::registry::{
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::StatusCode,
-    routing::{get, post},
+    http::{HeaderMap, StatusCode},
+    routing::{get, post, put},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -27,10 +27,15 @@ use uuid::Uuid;
 struct AppState {
     db: Arc<Mutex<Connection>>,
     _peer_store: Arc<peer_store::PeerStore>,
+    admin_token: Option<Arc<Vec<u8>>>,
 }
 
 impl AppState {
     fn open(path: &FsPath) -> rusqlite::Result<Self> {
+        Self::open_with_admin_token(path, None)
+    }
+
+    fn open_with_admin_token(path: &FsPath, admin_token: Option<String>) -> rusqlite::Result<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)
@@ -54,6 +59,7 @@ impl AppState {
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             _peer_store: Arc::new(peer_store),
+            admin_token: admin_token.map(|token| Arc::new(token.into_bytes())),
         })
     }
 
@@ -414,6 +420,110 @@ async fn discover(
     Ok(Json(matches))
 }
 
+#[derive(Debug, Deserialize)]
+struct CreatePeerRequest {
+    peer_id: String,
+    public_key: String,
+    endpoint: String,
+    #[serde(default)]
+    permissions: ai_core::peer::PeerPermissions,
+    max_imported_routes: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetPeerStatusRequest {
+    status: ai_core::peer::PeerStatus,
+}
+
+fn authorize_operator(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
+    let expected = state.admin_token.as_deref().ok_or_else(|| {
+        error(StatusCode::SERVICE_UNAVAILABLE, "operator management is not configured")
+    })?;
+    let supplied = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "operator bearer token required"))?
+        .as_bytes();
+
+    let mut difference = expected.len() ^ supplied.len();
+    let max_len = expected.len().max(supplied.len());
+    for index in 0..max_len {
+        difference |= usize::from(
+            expected.get(index).copied().unwrap_or(0)
+                ^ supplied.get(index).copied().unwrap_or(0),
+        );
+    }
+    if difference != 0 {
+        return Err(error(StatusCode::UNAUTHORIZED, "invalid operator bearer token"));
+    }
+    Ok(())
+}
+
+async fn list_peers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ai_core::peer::PeerRecord>>, (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    state._peer_store.list().map(Json).map_err(internal_error)
+}
+
+async fn create_peer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CreatePeerRequest>,
+) -> Result<(StatusCode, Json<ai_core::peer::PeerRecord>), (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    let timestamp = now();
+    let peer = ai_core::peer::PeerRecord {
+        peer_id: request.peer_id,
+        public_key: request.public_key,
+        endpoint: request.endpoint,
+        status: ai_core::peer::PeerStatus::Pending,
+        permissions: request.permissions,
+        max_imported_routes: request.max_imported_routes,
+        created_at: timestamp,
+        updated_at: timestamp,
+    };
+    peer.validate()
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    state
+        ._peer_store
+        .insert(&peer)
+        .map_err(|message| error(StatusCode::CONFLICT, message))?;
+    Ok((StatusCode::CREATED, Json(peer)))
+}
+
+async fn set_peer_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(peer_id): Path<String>,
+    Json(request): Json<SetPeerStatusRequest>,
+) -> Result<Json<ai_core::peer::PeerRecord>, (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    if request.status == ai_core::peer::PeerStatus::Pending {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "pending is only assigned when a peer is first registered",
+        ));
+    }
+    state
+        ._peer_store
+        .set_status(&peer_id, request.status, now())
+        .map(Json)
+        .map_err(|message| {
+            let status = if message == "peer not found" {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::CONFLICT
+            };
+            error(status, message)
+        })
+}
+
 fn app(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -422,6 +532,8 @@ fn app(state: AppState) -> Router {
         .route("/v1/registry/{id}/revoke", post(revoke))
         .route("/v1/resolve", get(resolve_by_name))
         .route("/v1/discover", get(discover))
+        .route("/v1/admin/peers", get(list_peers).post(create_peer))
+        .route("/v1/admin/peers/{peer_id}/status", put(set_peer_status))
         .with_state(state)
 }
 
@@ -429,8 +541,12 @@ fn app(state: AppState) -> Router {
 async fn main() {
     let database_path =
         env::var("DATABASE_PATH").unwrap_or_else(|_| "data/agent-internet.sqlite3".into());
-    let state =
-        AppState::open(FsPath::new(&database_path)).expect("Failed to open registry database");
+    let admin_token = env::var("ADMIN_TOKEN").ok();
+    if admin_token.as_ref().is_some_and(|token| token.len() < 32) {
+        panic!("ADMIN_TOKEN must contain at least 32 characters");
+    }
+    let state = AppState::open_with_admin_token(FsPath::new(&database_path), admin_token)
+        .expect("Failed to open registry database");
     let application = app(state);
     let port = env::var("PORT")
         .ok()
