@@ -250,23 +250,6 @@ Example request body for peer registration:
 This is an initial single-token operator control, not multi-user administration or a full access-control system. Protect the secret as a root-only credential and rotate it by updating the environment file and restarting the service. Do not deploy this M3 branch to the existing VPS until the full milestone has been reviewed and explicitly approved.
 
 
-## Authenticated peer sessions (M3)
-
-Each node must have a stable, unique `NODE_ID`. The value must match the peer identity configured by remote operators. Do not reuse the same node ID for separate installations.
-
-The first peer-session implementation authenticates an approved remote peer with the existing Ed25519 one-time challenge-response protocol and issues a random 256-bit bearer credential that expires after five minutes. Credentials are held in memory only and are lost on restart. The server checks that the peer remains approved whenever a credential is presented; suspending or revoking a peer invalidates its active sessions.
-
-Handshake:
-
-1. The connecting peer calls `POST /v1/peer/session/challenge` with `{"peer_id":"node-b"}`. The receiving node must already have that peer configured and approved.
-2. The peer signs the returned challenge with its configured Ed25519 private key using the protocol's `PeerProof::sign` implementation.
-3. It sends the proof to `POST /v1/peer/session/verify`.
-4. On success, the response contains a short-lived `token`. Subsequent authenticated peer requests present it as `Authorization: Bearer <token>`.
-5. `GET /v1/peer/session` validates the credential and returns the authenticated peer identity.
-
-The handshake authenticates the responding peer to the node that issued the challenge. It does not yet provide mutual authentication, durable sessions, encrypted transport by itself, or route-exchange permissions enforcement. Deploy only behind a trusted HTTPS reverse proxy; never expose the loopback HTTP listener publicly or send session credentials over plaintext HTTP. The current Nginx deployment terminates public TLS and proxies to the loopback-only Rust service.
-
-
 ## M3 peer identity and mutual authentication
 
 Each node needs a stable `NODE_ID`, a local signing algorithm, and a private-key seed file readable only by the service account:
@@ -285,19 +268,19 @@ NODE_PRIVATE_KEY_PATH=/etc/agent-internet/node-signing-key.hex
 
 Do not put private key material directly in the environment file. Generate the seed using a cryptographically secure random generator and provision it through a secure channel. Keep a protected offline backup and define key rotation before public federation.
 
-The peer signature layer uses a provider registry. The wire messages carry algorithm identifiers for both peer identities; public-key validation and signature verification are delegated to the matching provider. The server currently registers the Ed25519 provider. A post-quantum provider (for example, FIPS 204 ML-DSA-65) must be implemented, reviewed, and registered before selecting it. Merely setting an algorithm string does not enable PQ security.
+The peer signature layer uses a provider registry. The wire messages carry algorithm identifiers for both peer identities; public-key validation and signature verification are delegated to the matching provider. The server currently registers only the Ed25519 provider. The provider interface is designed to accept post-quantum implementations, but a provider such as FIPS 204 ML-DSA-65 must still be implemented, tested, independently reviewed, and registered before it can be selected. Merely setting an algorithm string does not enable PQ security.
 
 ### Mutual challenge-response
 
 Both nodes must have each other configured as approved peers, including each other's signature algorithm and public key.
 
-1. Node A calls `POST /v1/peer/session/challenge` with the peer ID for node B. A signs the challenge with its local key.
-2. A sends the challenge to B's `POST /v1/peer/session/respond` endpoint over HTTPS.
-3. B verifies A's challenge signature against A's locally configured peer record, checks the challenge identity and lifetime, and signs a response with B's own key.
-4. B returns the proof to A. A sends it to `POST /v1/peer/session/verify`.
-5. A verifies B's signature against B's configured peer record and issues a five-minute session credential.
+1. Node A calls `POST /v1/peer/session/challenge` with B's peer ID. A signs the challenge using its configured local signing key.
+2. A sends the signed challenge to B's `POST /v1/peer/session/respond` endpoint over HTTPS.
+3. B verifies A's challenge signature against A's locally configured approved-peer record, checks identity and expiry, signs a proof with B's own key, and creates a five-minute session credential for A.
+4. B returns both the proof and B-issued session credential to A. A can use that credential when making authenticated requests to B.
+5. A sends the proof to `POST /v1/peer/session/verify`. A verifies B's signature against B's configured peer record and creates its own five-minute session credential for B.
 
-This authenticates A to B through the signed challenge and B to A through the signed response. Challenges are one-time, expire after 60 seconds, and bind both identities, algorithm identifiers, the protocol version, and a fresh nonce. The current session credential is in-memory and short-lived.
+This authenticates A to B through the signed challenge and B to A through the signed response. Both nodes receive their own local session credential for the other peer. Challenges are one-time, expire after 60 seconds, and bind both identities, algorithm identifiers, the protocol version, and a fresh nonce. Session credentials are in-memory and short-lived.
 
 The API flow is mutually authenticated at the application-signature level, but the bearer credential is not yet cryptographically bound to a particular TLS connection. All peer endpoints must remain behind the trusted HTTPS reverse proxy. Do not send challenges, proofs, or session credentials over plaintext HTTP.
 
