@@ -1,4 +1,5 @@
 mod peer_store;
+mod peer_sessions;
 mod route_store;
 
 use ai_core::HealthResponse;
@@ -27,8 +28,10 @@ use uuid::Uuid;
 #[derive(Clone)]
 struct AppState {
     db: Arc<Mutex<Connection>>,
-    _peer_store: Arc<peer_store::PeerStore>,
+    peer_store: Arc<peer_store::PeerStore>,
     _route_store: Arc<route_store::RouteStore>,
+    peer_sessions: Arc<peer_sessions::PeerSessions>,
+    node_id: Option<String>,
     admin_token: Option<Arc<Vec<u8>>>,
 }
 
@@ -38,6 +41,14 @@ impl AppState {
     }
 
     fn open_with_admin_token(path: &FsPath, admin_token: Option<String>) -> rusqlite::Result<Self> {
+        Self::open_with_identity(path, admin_token, None)
+    }
+
+    fn open_with_identity(
+        path: &FsPath,
+        admin_token: Option<String>,
+        node_id: Option<String>,
+    ) -> rusqlite::Result<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)
@@ -61,8 +72,10 @@ impl AppState {
         let route_store = route_store::RouteStore::open(path)?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
-            _peer_store: Arc::new(peer_store),
+            peer_store: Arc::new(peer_store),
             _route_store: Arc::new(route_store),
+            peer_sessions: Arc::new(peer_sessions::PeerSessions::new()),
+            node_id,
             admin_token: admin_token.map(|token| Arc::new(token.into_bytes())),
         })
     }
@@ -477,7 +490,7 @@ async fn list_peers(
     headers: HeaderMap,
 ) -> Result<Json<Vec<ai_core::peer::PeerRecord>>, (StatusCode, Json<ErrorResponse>)> {
     authorize_operator(&state, &headers)?;
-    state._peer_store.list().map(Json).map_err(internal_error)
+    state.peer_store.list().map(Json).map_err(internal_error)
 }
 
 async fn create_peer(
@@ -529,6 +542,78 @@ async fn create_peer(
     Ok((StatusCode::CREATED, Json(peer)))
 }
 
+
+#[derive(Debug, Deserialize)]
+struct PeerChallengeRequest {
+    peer_id: String,
+}
+
+async fn issue_peer_challenge(
+    State(state): State<AppState>,
+    Json(request): Json<PeerChallengeRequest>,
+) -> Result<Json<ai_core::peer::PeerChallenge>, (StatusCode, Json<ErrorResponse>)> {
+    let local_id = state.node_id.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_ID must be configured before peer sessions can be established",
+        )
+    })?;
+    let peer = state
+        .peer_store
+        .get(&request.peer_id)
+        .map_err(internal_error)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "peer not found"))?;
+    state
+        .peer_sessions
+        .issue_challenge(local_id, &peer, now())
+        .map(Json)
+        .map_err(|message| error(StatusCode::FORBIDDEN, message))
+}
+
+async fn complete_peer_session(
+    State(state): State<AppState>,
+    Json(proof): Json<ai_core::peer::PeerProof>,
+) -> Result<Json<peer_sessions::PeerSessionCredential>, (StatusCode, Json<ErrorResponse>)> {
+    let peer = state
+        .peer_store
+        .get(&proof.peer_id)
+        .map_err(internal_error)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "peer not found"))?;
+    state
+        .peer_sessions
+        .complete(&proof, &peer, now())
+        .map(Json)
+        .map_err(|message| error(StatusCode::UNAUTHORIZED, message))
+}
+
+async fn get_peer_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<peer_sessions::PeerSessionInfo>, (StatusCode, Json<ErrorResponse>)> {
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "peer session bearer token required"))?;
+    let session = state
+        .peer_sessions
+        .authenticate(token, now())
+        .map_err(internal_error)?
+        .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "peer session is invalid or expired"))?;
+    let peer = state
+        .peer_store
+        .get(&session.peer_id)
+        .map_err(internal_error)?;
+    if !peer.is_some_and(|peer| peer.status == ai_core::peer::PeerStatus::Approved) {
+        state
+            .peer_sessions
+            .revoke_peer_sessions(&session.peer_id)
+            .map_err(internal_error)?;
+        return Err(error(StatusCode::UNAUTHORIZED, "peer is no longer approved"));
+    }
+    Ok(Json(session))
+}
+
 async fn set_peer_status(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -566,6 +651,9 @@ fn app(state: AppState) -> Router {
         .route("/v1/discover", get(discover))
         .route("/v1/admin/peers", get(list_peers).post(create_peer))
         .route("/v1/admin/peers/{peer_id}/status", put(set_peer_status))
+        .route("/v1/peer/session/challenge", post(issue_peer_challenge))
+        .route("/v1/peer/session/verify", post(complete_peer_session))
+        .route("/v1/peer/session", get(get_peer_session))
         .with_state(state)
 }
 
@@ -577,7 +665,8 @@ async fn main() {
     if admin_token.as_ref().is_some_and(|token| token.len() < 32) {
         panic!("ADMIN_TOKEN must contain at least 32 characters");
     }
-    let state = AppState::open_with_admin_token(FsPath::new(&database_path), admin_token)
+    let node_id = env::var("NODE_ID").ok();
+    let state = AppState::open_with_identity(FsPath::new(&database_path), admin_token, node_id)
         .expect("Failed to open registry database");
     let application = app(state);
     let port = env::var("PORT")
