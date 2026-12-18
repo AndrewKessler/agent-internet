@@ -1,4 +1,5 @@
 mod federated_resolution;
+mod federated_peer;
 mod neighbour_store;
 mod peer_sessions;
 mod peer_store;
@@ -41,6 +42,7 @@ struct AppState {
     peer_store: Arc<peer_store::PeerStore>,
     route_store: Arc<route_store::RouteStore>,
     neighbour_store: Arc<neighbour_store::NeighbourStore>,
+    federated_coordinator: Arc<federated_resolution::FederatedResolveCoordinator>,
     peer_sessions: Arc<peer_sessions::PeerSessions>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     local_signer: Option<Arc<PeerSigningKey>>,
@@ -105,6 +107,7 @@ impl AppState {
             peer_store: Arc::new(peer_store),
             route_store: Arc::new(route_store),
             neighbour_store: Arc::new(neighbour_store),
+            federated_coordinator: Arc::new(federated_resolution::FederatedResolveCoordinator::new()),
             peer_sessions: Arc::new(peer_sessions::PeerSessions::new()),
             crypto_registry: Arc::new(crypto_registry),
             local_signer: local_signer.map(Arc::new),
@@ -1000,6 +1003,13 @@ async fn main() {
     )
     .expect("Failed to open registry database");
 
+    let peer_client_config = env::var("PEER_TLS_TRUST_ROOTS_PATH")
+        .ok()
+        .map(|path| {
+            peer_transport::load_client_config(FsPath::new(&path))
+                .expect("Could not load peer TLS trust roots")
+        });
+
     if let Ok(bind_address) = env::var("PEER_TLS_BIND_ADDR") {
         let local_peer_id = state
             .node_id
@@ -1025,6 +1035,9 @@ async fn main() {
         let route_store = state.route_store.clone();
         let neighbour_store = state.neighbour_store.clone();
         let crypto_registry = state.crypto_registry.clone();
+        let sessions = state.peer_sessions.clone();
+        let coordinator = state.federated_coordinator.clone();
+        let client_config = peer_client_config.clone();
         tokio::spawn(async move {
             if let Err(error) = route_exchange::run_peer_listener(
                 bind_address,
@@ -1035,6 +1048,9 @@ async fn main() {
                 route_store,
                 neighbour_store,
                 crypto_registry,
+                sessions,
+                client_config,
+                coordinator,
             )
             .await
             {
@@ -1043,7 +1059,7 @@ async fn main() {
         });
     }
 
-    if let Ok(trust_roots_path) = env::var("PEER_TLS_TRUST_ROOTS_PATH") {
+    if let Some(client_config) = peer_client_config {
         let local_peer_id = state
             .node_id
             .clone()
@@ -1052,8 +1068,6 @@ async fn main() {
             .local_signer
             .clone()
             .expect("NODE_PRIVATE_KEY_PATH is required when outbound peer sync is configured");
-        let client_config = peer_transport::load_client_config(FsPath::new(&trust_roots_path))
-            .expect("Could not load peer TLS trust roots");
         let sync_interval = env::var("PEER_SYNC_INTERVAL_SECS")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
