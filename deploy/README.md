@@ -266,6 +266,41 @@ Handshake:
 
 The handshake authenticates the responding peer to the node that issued the challenge. It does not yet provide mutual authentication, durable sessions, encrypted transport by itself, or route-exchange permissions enforcement. Deploy only behind a trusted HTTPS reverse proxy; never expose the loopback HTTP listener publicly or send session credentials over plaintext HTTP. The current Nginx deployment terminates public TLS and proxies to the loopback-only Rust service.
 
+
+## M3 peer identity and mutual authentication
+
+Each node needs a stable `NODE_ID`, a local signing algorithm, and a private-key seed file readable only by the service account:
+
+- `NODE_ID`: unique stable node identity.
+- `NODE_SIGNATURE_ALGORITHM`: provider identifier; currently `ed25519`.
+- `NODE_PRIVATE_KEY_PATH`: path to a file containing the private seed as hexadecimal text. For Ed25519 this is 32 bytes (64 hexadecimal characters). Set file ownership to the service account and permissions to `0600`.
+
+Example environment entries:
+
+```ini
+NODE_ID=node-a
+NODE_SIGNATURE_ALGORITHM=ed25519
+NODE_PRIVATE_KEY_PATH=/etc/agent-internet/node-signing-key.hex
+```
+
+Do not put private key material directly in the environment file. Generate the seed using a cryptographically secure random generator and provision it through a secure channel. Keep a protected offline backup and define key rotation before public federation.
+
+The peer signature layer uses a provider registry. The wire messages carry algorithm identifiers for both peer identities; public-key validation and signature verification are delegated to the matching provider. The server currently registers the Ed25519 provider. A post-quantum provider (for example, FIPS 204 ML-DSA-65) must be implemented, reviewed, and registered before selecting it. Merely setting an algorithm string does not enable PQ security.
+
+### Mutual challenge-response
+
+Both nodes must have each other configured as approved peers, including each other's signature algorithm and public key.
+
+1. Node A calls `POST /v1/peer/session/challenge` with the peer ID for node B. A signs the challenge with its local key.
+2. A sends the challenge to B's `POST /v1/peer/session/respond` endpoint over HTTPS.
+3. B verifies A's challenge signature against A's locally configured peer record, checks the challenge identity and lifetime, and signs a response with B's own key.
+4. B returns the proof to A. A sends it to `POST /v1/peer/session/verify`.
+5. A verifies B's signature against B's configured peer record and issues a five-minute session credential.
+
+This authenticates A to B through the signed challenge and B to A through the signed response. Challenges are one-time, expire after 60 seconds, and bind both identities, algorithm identifiers, the protocol version, and a fresh nonce. The current session credential is in-memory and short-lived.
+
+The API flow is mutually authenticated at the application-signature level, but the bearer credential is not yet cryptographically bound to a particular TLS connection. All peer endpoints must remain behind the trusted HTTPS reverse proxy. Do not send challenges, proofs, or session credentials over plaintext HTTP.
+
 ## 9. Public registration model
 
 The current API deliberately allows clients to register their own signed records without an operator account. The signing key controls later updates and revocation, but registration itself is permissionless. Nginx applies a basic per-client request rate limit; this is not a complete anti-abuse or Sybil-resistance system.
