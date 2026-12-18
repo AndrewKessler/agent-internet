@@ -2,6 +2,7 @@
 
 use crate::{
     peer_sessions::PeerSessions,
+    peer_wire::PeerWireMessage,
     peer_store::PeerStore,
     peer_transport::{
         AuthenticatedPeerChannel, connect_and_authenticate_peer, read_peer_frame,
@@ -234,7 +235,19 @@ pub async fn handle_inbound_route_exchange<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    let batch: RouteExchangeBatch = read_peer_frame(channel.stream_mut()).await?;
+    let message: PeerWireMessage = read_peer_frame(channel.stream_mut()).await?;
+    let batch = match message {
+        PeerWireMessage::RouteSyncRequest(batch) => batch,
+        PeerWireMessage::RouteSyncResponse(_) => {
+            return Err("unexpected route-sync response on inbound peer channel".into());
+        }
+        PeerWireMessage::FederatedResolveRequest(_) => {
+            return Err("federated resolution is not enabled on this peer listener yet".into());
+        }
+        PeerWireMessage::FederatedResolveResponse(_) => {
+            return Err("unexpected federated-resolution response on inbound peer channel".into());
+        }
+    };
     let ack = apply_inbound_batch(
         channel.peer_id(),
         &batch,
@@ -244,7 +257,11 @@ where
         local_peer_id,
         unix_now(),
     )?;
-    write_peer_frame(channel.stream_mut(), &ack).await
+    write_peer_frame(
+        channel.stream_mut(),
+        &PeerWireMessage::RouteSyncResponse(ack),
+    )
+    .await
 }
 
 pub async fn sync_with_peer(
@@ -272,8 +289,24 @@ pub async fn sync_with_peer(
         now,
     )
     .await?;
-    write_peer_frame(channel.stream_mut(), &batch).await?;
-    let ack: RouteExchangeAck = read_peer_frame(channel.stream_mut()).await?;
+    write_peer_frame(
+        channel.stream_mut(),
+        &PeerWireMessage::RouteSyncRequest(batch.clone()),
+    )
+    .await?;
+    let message: PeerWireMessage = read_peer_frame(channel.stream_mut()).await?;
+    let ack = match message {
+        PeerWireMessage::RouteSyncResponse(ack) => ack,
+        PeerWireMessage::RouteSyncRequest(_) => {
+            return Err("received a route-sync request while awaiting its response".into());
+        }
+        PeerWireMessage::FederatedResolveRequest(_) => {
+            return Err("received a federated-resolution request while awaiting route sync".into());
+        }
+        PeerWireMessage::FederatedResolveResponse(_) => {
+            return Err("received a federated-resolution response while awaiting route sync".into());
+        }
+    };
     if ack.protocol_version != ROUTE_EXCHANGE_PROTOCOL_VERSION
         || ack.next_cursor != batch.next_cursor
     {
