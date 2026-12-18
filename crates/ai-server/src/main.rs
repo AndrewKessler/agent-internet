@@ -806,7 +806,7 @@ async fn create_local_route(
         .apply_announcement(&signed, timestamp)
         .map_err(|message| error(StatusCode::CONFLICT, message))?;
     let status = match update {
-        route_table::RouteUpdate::Inserted => StatusCode::CREATED,
+        ai_core::route_table::RouteUpdate::Inserted => StatusCode::CREATED,
         route_table::RouteUpdate::Updated => StatusCode::OK,
         route_table::RouteUpdate::Withdrawn => StatusCode::CONFLICT,
     };
@@ -831,12 +831,12 @@ async fn withdraw_local_route(
             "NODE_PRIVATE_KEY_PATH must be configured before withdrawing local routes",
         )
     })?;
+    let timestamp = now();
     let current = state
         .route_store
-        .candidates_for_origin(route_id, local_id)
+        .candidate_for_origin(route_id, local_id, timestamp)
         .map_err(internal_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "active local route not found"))?;
-    let timestamp = now();
     let sequence = current
         .announcement
         .sequence
