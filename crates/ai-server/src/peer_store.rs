@@ -38,18 +38,22 @@ impl PeerStore {
             .lock()
             .map_err(|_| "peer database lock poisoned".to_string())?;
         let transaction = db.transaction().map_err(|error| error.to_string())?;
-        let existing: Option<(String, String)> = transaction
+        let existing: Option<(String, String, String)> = transaction
             .query_row(
-                "SELECT public_key, status FROM peers WHERE peer_id = ?1",
+                "SELECT public_key, status, payload FROM peers WHERE peer_id = ?1",
                 [&peer.peer_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(|error| error.to_string())?;
 
-        if let Some((public_key, status)) = existing.as_ref() {
-            if public_key != &peer.public_key {
-                return Err("peer public key cannot be changed by an ordinary update".into());
+        if let Some((public_key, status, payload)) = existing.as_ref() {
+            let previous: PeerRecord =
+                serde_json::from_str(payload).map_err(|error| error.to_string())?;
+            if public_key != &peer.public_key
+                || previous.signature_algorithm != peer.signature_algorithm
+            {
+                return Err("peer public key or signature algorithm cannot be changed by an ordinary update".into());
             }
             if status == "revoked" && peer.status != PeerStatus::Revoked {
                 return Err("revoked peer cannot be reactivated".into());
