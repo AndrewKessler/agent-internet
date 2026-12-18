@@ -528,6 +528,11 @@ struct SetPeerStatusRequest {
     status: ai_core::peer::PeerStatus,
 }
 
+#[derive(Debug, Deserialize)]
+struct SetPeerPermissionsRequest {
+    permissions: ai_core::peer::PeerPermissions,
+}
+
 fn authorize_operator(
     state: &AppState,
     headers: &HeaderMap,
@@ -674,7 +679,11 @@ async fn verify_membership_candidate(
         public_key: candidate.public_key,
         endpoint: candidate.endpoint,
         status: ai_core::peer::PeerStatus::Pending,
-        permissions: ai_core::peer::PeerPermissions::default(),
+        permissions: ai_core::peer::PeerPermissions {
+            import_routes: false,
+            export_routes: false,
+            membership_gossip: false,
+        },
         max_imported_routes: 500,
         created_at: timestamp,
         updated_at: timestamp,
@@ -1085,6 +1094,30 @@ async fn resolve_routes_federated(
     })
 }
 
+async fn set_peer_permissions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(peer_id): Path<String>,
+    Json(request): Json<SetPeerPermissionsRequest>,
+) -> Result<Json<ai_core::peer::PeerRecord>, (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    let mut peer = state
+        .peer_store
+        .get(&peer_id)
+        .map_err(internal_error)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "peer not found"))?;
+    if peer.status == ai_core::peer::PeerStatus::Revoked {
+        return Err(error(StatusCode::CONFLICT, "revoked peer permissions cannot be changed"));
+    }
+    peer.permissions = request.permissions;
+    peer.updated_at = now().max(peer.created_at);
+    state
+        .peer_store
+        .insert(&peer)
+        .map_err(|message| error(StatusCode::CONFLICT, message))?;
+    Ok(Json(peer))
+}
+
 async fn set_peer_status(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1153,6 +1186,10 @@ fn app(state: AppState) -> Router {
         .route(
             "/v1/admin/membership/candidates/{peer_id}/verify",
             post(verify_membership_candidate),
+        )
+        .route(
+            "/v1/admin/peers/{peer_id}/permissions",
+            put(set_peer_permissions),
         )
         .route("/v1/admin/peers/{peer_id}/status", put(set_peer_status))
         .route("/v1/peer/session/challenge", post(issue_peer_challenge))
