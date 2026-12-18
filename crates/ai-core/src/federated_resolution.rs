@@ -249,6 +249,22 @@ mod tests {
     }
 
     #[test]
+    fn response_must_preserve_the_request_path_prefix() {
+        let mut request = request(1_000);
+        request = request.enter_node("node-b", 1_100).unwrap();
+        let response = FederatedResolveResponse {
+            protocol_version: FEDERATED_RESOLVE_PROTOCOL_VERSION,
+            request_id: request.request_id,
+            responder_id: "node-c".into(),
+            response_path: vec!["node-a".into(), "node-x".into(), "node-c".into()],
+            routes: Vec::new(),
+            partial: false,
+            neighbour_errors: Vec::new(),
+        };
+        assert!(response.validate_for_request(&request, "node-c").is_err());
+    }
+
+    #[test]
     fn response_requires_matching_request_responder_and_loop_free_path() {
         let request = request(1_000);
         let response = FederatedResolveResponse {
