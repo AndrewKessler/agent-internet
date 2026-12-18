@@ -682,3 +682,239 @@ fn unix_now_ms() -> i64 {
         .unwrap_or_default()
         .as_millis() as i64
 }
+
+
+#[cfg(test)]
+mod network_tests {
+    use super::*;
+    use crate::{
+        federated_resolution::FederatedResolveCoordinator,
+        neighbour_store::NeighbourStore,
+        peer_sessions::PeerSessions,
+        peer_store::PeerStore,
+        peer_transport::{hybrid_crypto_provider, respond_peer_handshake, tls_acceptor},
+        route_exchange::handle_inbound_route_exchange,
+        route_store::RouteStore,
+    };
+    use ai_core::{
+        peer::{PeerPermissions, PeerRecord, PeerStatus},
+        peer_crypto::{PeerCryptoRegistry, PeerSigningKey},
+        routing::{RouteAnnouncement, SignedRouteAnnouncement},
+    };
+    use rcgen::generate_simple_self_signed;
+    use rustls::{
+        ClientConfig, RootCertStore, ServerConfig,
+        pki_types::PrivateKeyDer,
+    };
+    use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+    use tempfile::tempdir;
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+    use uuid::Uuid;
+
+    fn now_secs() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64
+    }
+
+    fn peer_record(
+        peer_id: &str,
+        key: &PeerSigningKey,
+        endpoint: String,
+    ) -> PeerRecord {
+        PeerRecord {
+            peer_id: peer_id.into(),
+            signature_algorithm: key.algorithm().into(),
+            public_key: key.public_key_hex().unwrap(),
+            endpoint,
+            status: PeerStatus::Approved,
+            permissions: PeerPermissions::default(),
+            max_imported_routes: 100,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    fn test_tls_configs() -> (Arc<ServerConfig>, Arc<ClientConfig>) {
+        let certified = generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let certificate = certified.cert.der().clone();
+        let private_key =
+            PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
+
+        let server = ServerConfig::builder_with_provider(hybrid_crypto_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.clone()], private_key)
+            .unwrap();
+
+        let mut roots = RootCertStore::empty();
+        roots.add(certificate).unwrap();
+        let client = ClientConfig::builder_with_provider(hybrid_crypto_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+
+        (Arc::new(server), Arc::new(client))
+    }
+
+    /// Exercises a real TCP + hybrid TLS + mutual peer-authentication exchange.
+    /// Node A has no local route; the only matching route is held by node B.
+    #[tokio::test]
+    async fn two_node_federation_resolves_a_remote_only_service() {
+        let directory = tempdir().unwrap();
+        let now = now_secs();
+        let registry = Arc::new(PeerCryptoRegistry::with_ed25519());
+        let signer_a = Arc::new(
+            PeerSigningKey::from_secret(&registry, "ed25519", vec![0x41; 32]).unwrap(),
+        );
+        let signer_b = Arc::new(
+            PeerSigningKey::from_secret(&registry, "ed25519", vec![0x42; 32]).unwrap(),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer_address = listener.local_addr().unwrap();
+        let peer_b = peer_record(
+            "node-b",
+            &signer_b,
+            format!("https://localhost:{}", peer_address.port()),
+        );
+        let peer_a = peer_record(
+            "node-a",
+            &signer_a,
+            "https://localhost:1".into(),
+        );
+
+        let peer_store_a = Arc::new(
+            PeerStore::open(&directory.path().join("node-a-peers.sqlite3")).unwrap(),
+        );
+        let peer_store_b = Arc::new(
+            PeerStore::open(&directory.path().join("node-b-peers.sqlite3")).unwrap(),
+        );
+        peer_store_a.insert(&peer_b).unwrap();
+        peer_store_b.insert(&peer_a).unwrap();
+
+        let route_store_a = Arc::new(
+            RouteStore::open(&directory.path().join("node-a-routes.sqlite3")).unwrap(),
+        );
+        let route_store_b = Arc::new(
+            RouteStore::open(&directory.path().join("node-b-routes.sqlite3")).unwrap(),
+        );
+        let neighbour_store_a = Arc::new(
+            NeighbourStore::open(&directory.path().join("node-a-neighbours.sqlite3")).unwrap(),
+        );
+        let neighbour_store_b = Arc::new(
+            NeighbourStore::open(&directory.path().join("node-b-neighbours.sqlite3")).unwrap(),
+        );
+        neighbour_store_a.refresh(std::slice::from_ref(&peer_b), "node-a", now).unwrap();
+        neighbour_store_b.refresh(std::slice::from_ref(&peer_a), "node-b", now).unwrap();
+
+        let announcement = RouteAnnouncement {
+            route_id: Uuid::new_v4(),
+            service_name: "weather.lookup".into(),
+            endpoint: "https://weather.example.test/mcp".into(),
+            capabilities: vec!["weather".into()],
+            constraints: serde_json::json!({"region":"global"}),
+            origin_id: "node-b".into(),
+            origin_signature_algorithm: signer_b.algorithm().into(),
+            origin_public_key: signer_b.public_key_hex().unwrap(),
+            sequence: 1,
+            issued_at: now,
+            expires_at: now + 3600,
+        };
+        let signed = SignedRouteAnnouncement::sign_with(announcement, &signer_b).unwrap();
+        route_store_b.apply_announcement(&signed, now).unwrap();
+
+        assert!(
+            route_store_a
+                .candidate_envelopes("weather.lookup", now)
+                .unwrap()
+                .is_empty(),
+            "origin node must start without a local copy of the service route"
+        );
+
+        let (server_config, client_config) = test_tls_configs();
+        let sessions_b = Arc::new(PeerSessions::new());
+        let coordinator_b = Arc::new(FederatedResolveCoordinator::new());
+        let server_peer_store = peer_store_b.clone();
+        let server_route_store = route_store_b.clone();
+        let server_neighbour_store = neighbour_store_b.clone();
+        let server_registry = registry.clone();
+        let server_signer = signer_b.clone();
+        let server_sessions = sessions_b.clone();
+        let server_coordinator = coordinator_b.clone();
+
+        let server_task = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let tls = tls_acceptor(server_config)
+                .accept(socket)
+                .await
+                .unwrap();
+            let channel = respond_peer_handshake(
+                tls,
+                "node-b",
+                &server_signer,
+                &server_peer_store,
+                &server_registry,
+                now,
+            )
+            .await
+            .unwrap();
+            handle_inbound_route_exchange(
+                channel,
+                server_peer_store,
+                server_route_store,
+                server_registry,
+                "node-b",
+                server_signer,
+                server_neighbour_store,
+                server_sessions,
+                Some(client_config.clone()),
+                server_coordinator,
+            )
+            .await
+            .unwrap();
+        });
+
+        let response = resolve_from_origin(
+            "weather.lookup".into(),
+            10,
+            "node-a",
+            signer_a,
+            peer_store_a,
+            route_store_a.clone(),
+            neighbour_store_a,
+            Arc::new(PeerSessions::new()),
+            registry.clone(),
+            client_config,
+            Arc::new(FederatedResolveCoordinator::new()),
+        )
+        .await
+        .unwrap();
+
+        server_task.await.unwrap();
+
+        assert_eq!(response.routes.len(), 1);
+        assert_eq!(
+            response.routes[0].announcement.announcement.origin_id,
+            "node-b"
+        );
+        assert_eq!(
+            response.routes[0].announcement.announcement.service_name,
+            "weather.lookup"
+        );
+        response.routes[0].verify().unwrap();
+
+        let imported = route_store_a
+            .candidate_envelopes("weather.lookup", now_secs())
+            .unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(
+            imported[0].announcement.announcement.origin_id,
+            "node-b"
+        );
+    }
+}
