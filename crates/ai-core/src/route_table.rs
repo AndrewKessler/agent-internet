@@ -25,6 +25,7 @@ pub struct RouteTable {
 struct RouteState {
     service_name: String,
     origin_public_key: String,
+    origin_signature_algorithm: String,
     latest_sequence: u64,
     announcement: Option<SignedRouteAnnouncement>,
 }
@@ -47,8 +48,10 @@ impl RouteTable {
             if current.service_name != route.service_name {
                 return Err("route ID cannot be reused for a different service".into());
             }
-            if current.origin_public_key != route.origin_public_key {
-                return Err("route origin signing key cannot change".into());
+            if current.origin_public_key != route.origin_public_key
+                || current.origin_signature_algorithm != route.origin_signature_algorithm
+            {
+                return Err("route origin signing key or algorithm cannot change".into());
             }
             if route.sequence <= current.latest_sequence {
                 return Err("stale route announcement sequence".into());
@@ -65,6 +68,7 @@ impl RouteTable {
             RouteState {
                 service_name: route.service_name.clone(),
                 origin_public_key: route.origin_public_key.clone(),
+                origin_signature_algorithm: route.origin_signature_algorithm.clone(),
                 latest_sequence: route.sequence,
                 announcement: Some(signed),
             },
@@ -88,8 +92,10 @@ impl RouteTable {
         if current.service_name != withdrawal.service_name {
             return Err("withdrawal service name does not match route".into());
         }
-        if current.origin_public_key != withdrawal.origin_public_key {
-            return Err("withdrawal signing key does not own this route".into());
+        if current.origin_public_key != withdrawal.origin_public_key
+            || current.origin_signature_algorithm != withdrawal.origin_signature_algorithm
+        {
+            return Err("withdrawal signing key or algorithm does not own this route".into());
         }
         if withdrawal.sequence <= current.latest_sequence {
             return Err("stale route withdrawal sequence".into());
