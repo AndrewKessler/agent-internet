@@ -461,6 +461,7 @@ impl PeerAuthenticator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
 
     fn challenger() -> PeerSigningKey {
         let registry = PeerCryptoRegistry::with_ed25519();
@@ -549,7 +550,7 @@ mod tests {
                 .is_err()
         );
 
-        let challenge = auth.issue_challenge("node-a", &approved, 3_000).unwrap();
+        let challenge = auth.issue_challenge("node-a", &challenger(), &approved, 3_000).unwrap();
         let proof = PeerProof::sign(&challenge, &peer_key).unwrap();
         assert!(
             auth.verify_response(&proof, &approved, &PeerCryptoRegistry::with_ed25519(), 3_061)
@@ -566,7 +567,7 @@ mod tests {
         let peer_key = SigningKey::from_bytes(&[77u8; 32]);
         let approved = peer(&peer_key, PeerStatus::Approved);
         let mut auth = PeerAuthenticator::new();
-        let mut challenge = auth.issue_challenge("node-a", &approved, 5_000).unwrap();
+        let mut challenge = auth.issue_challenge("node-a", &challenger(), &approved, 5_000).unwrap();
         challenge.challenger_id = "node-attacker".into();
         let proof = PeerProof::sign(&challenge, &peer_key).unwrap();
         assert!(auth.verify_response(&proof, &approved, &PeerCryptoRegistry::with_ed25519(), 5_001).is_err());
