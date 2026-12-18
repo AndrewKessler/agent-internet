@@ -97,7 +97,12 @@ impl AgentDescriptor {
                 return Err(format!("duplicate capability: {}", capability.name));
             }
             if let Some(description) = &capability.description {
-                validate_text("capability description", description, 0, MAX_DESCRIPTOR_TEXT_BYTES)?;
+                validate_text(
+                    "capability description",
+                    description,
+                    0,
+                    MAX_DESCRIPTOR_TEXT_BYTES,
+                )?;
             }
         }
 
@@ -135,9 +140,13 @@ fn validate_text(
 fn validate_identifier(label: &str, value: &str) -> Result<(), String> {
     if value.is_empty()
         || value.len() > 64
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'.' || byte == b'_')
+        || !value.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || byte == b'-'
+                || byte == b'.'
+                || byte == b'_'
+        })
         || !value.as_bytes()[0].is_ascii_lowercase()
     {
         return Err(format!(
@@ -149,18 +158,20 @@ fn validate_identifier(label: &str, value: &str) -> Result<(), String> {
 
 fn validate_endpoint(endpoint: &str) -> Result<(), String> {
     if endpoint.len() > MAX_ENDPOINT_BYTES {
-        return Err(format!("endpoint must be {MAX_ENDPOINT_BYTES} bytes or fewer"));
+        return Err(format!(
+            "endpoint must be {MAX_ENDPOINT_BYTES} bytes or fewer"
+        ));
     }
     let remainder = endpoint
         .strip_prefix("https://")
         .or_else(|| endpoint.strip_prefix("http://"))
         .ok_or_else(|| "endpoint must use http or https".to_string())?;
     let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.is_empty()
-        || authority.contains('@')
-        || authority.chars().any(char::is_whitespace)
+    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace)
     {
-        return Err("endpoint must contain a valid host and must not contain user information".into());
+        return Err(
+            "endpoint must contain a valid host and must not contain user information".into(),
+        );
     }
     Ok(())
 }
@@ -223,7 +234,9 @@ mod tests {
     #[test]
     fn rejects_duplicate_or_malformed_capabilities() {
         let mut descriptor = valid_descriptor();
-        descriptor.capabilities.push(descriptor.capabilities[0].clone());
+        descriptor
+            .capabilities
+            .push(descriptor.capabilities[0].clone());
         assert!(descriptor.validate().unwrap_err().contains("duplicate"));
 
         let mut descriptor = valid_descriptor();
