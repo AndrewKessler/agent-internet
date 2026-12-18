@@ -771,7 +771,15 @@ async fn main() {
         panic!("ADMIN_TOKEN must contain at least 32 characters");
     }
     let node_id = env::var("NODE_ID").ok();
-    let crypto_registry = PeerCryptoRegistry::with_ed25519();
+    let allowed_algorithms = env::var("NODE_ALLOWED_SIGNATURE_ALGORITHMS")
+        .unwrap_or_else(|_| "ed25519,ml-dsa-65".into());
+    let allowed_algorithms: Vec<&str> = allowed_algorithms
+        .split(',')
+        .map(str::trim)
+        .filter(|algorithm| !algorithm.is_empty())
+        .collect();
+    let crypto_registry = PeerCryptoRegistry::with_algorithms(&allowed_algorithms)
+        .expect("NODE_ALLOWED_SIGNATURE_ALGORITHMS contains an unsupported or empty algorithm set");
     let local_signer = env::var("NODE_PRIVATE_KEY_PATH").ok().map(|path| {
         let algorithm = env::var("NODE_SIGNATURE_ALGORITHM").unwrap_or_else(|_| "ed25519".into());
         let secret_hex =
