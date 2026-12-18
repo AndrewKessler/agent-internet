@@ -597,49 +597,52 @@ pub async fn run_peer_sync_loop(
         for peer in peers.into_iter().filter(|peer| {
             active_ids.contains(&peer.peer_id)
                 && peer.status == PeerStatus::Approved
-                && peer.permissions.export_routes
+                && (peer.permissions.export_routes || peer.permissions.membership_gossip)
         }) {
-            let cursor = cursors.get(&peer.peer_id).cloned().unwrap_or(None);
-            let result = sync_with_peer(
-                &peer,
-                &local_peer_id,
-                &local_signer,
-                &sessions,
-                &route_store,
-                &crypto_registry,
-                client_config.clone(),
-                unix_now(),
-                cursor,
-            )
-            .await;
-            match result {
-                Ok(ack) => {
-                    cursors.insert(peer.peer_id.clone(), ack.next_cursor.clone());
-                    if let Err(error) = neighbour_store.record_success(&peer.peer_id, unix_now()) {
-                        eprintln!(
-                            "Could not update neighbour success for {}: {error}",
-                            peer.peer_id
-                        );
+            if peer.permissions.export_routes {
+                let cursor = cursors.get(&peer.peer_id).cloned().unwrap_or(None);
+                let result = sync_with_peer(
+                    &peer,
+                    &local_peer_id,
+                    &local_signer,
+                    &sessions,
+                    &route_store,
+                    &crypto_registry,
+                    client_config.clone(),
+                    unix_now(),
+                    cursor,
+                )
+                .await;
+                match result {
+                    Ok(ack) => {
+                        cursors.insert(peer.peer_id.clone(), ack.next_cursor.clone());
+                        if let Err(error) = neighbour_store.record_success(&peer.peer_id, unix_now()) {
+                            eprintln!(
+                                "Could not update neighbour success for {}: {error}",
+                                peer.peer_id
+                            );
+                        }
+                        if ack.rejected_announcements.len() + ack.rejected_withdrawals.len() > 0 {
+                            eprintln!(
+                                "Route sync with {} accepted {}/{} announcements and {}/{} withdrawals",
+                                peer.peer_id,
+                                ack.accepted_announcements,
+                                ack.accepted_announcements + ack.rejected_announcements.len(),
+                                ack.accepted_withdrawals,
+                                ack.accepted_withdrawals + ack.rejected_withdrawals.len()
+                            );
+                        }
                     }
-                    if ack.rejected_announcements.len() + ack.rejected_withdrawals.len() > 0 {
-                        eprintln!(
-                            "Route sync with {} accepted {}/{} announcements and {}/{} withdrawals",
-                            peer.peer_id,
-                            ack.accepted_announcements,
-                            ack.accepted_announcements + ack.rejected_announcements.len(),
-                            ack.accepted_withdrawals,
-                            ack.accepted_withdrawals + ack.rejected_withdrawals.len()
-                        );
+                    Err(error) => {
+                        if let Err(store_error) =
+                            neighbour_store.record_failure(&peer.peer_id, unix_now(), &error)
+                        {
+                            eprintln!("Could not update neighbour failure state: {store_error}");
+                        }
+                        eprintln!("Route sync with {} failed: {error}", peer.peer_id);
                     }
                 }
-                Err(error) => {
-                    if let Err(store_error) =
-                        neighbour_store.record_failure(&peer.peer_id, unix_now(), &error)
-                    {
-                        eprintln!("Could not update neighbour failure state: {store_error}");
-                    }
-                    eprintln!("Route sync with {} failed: {error}", peer.peer_id);
-                }
+    
             }
             if peer.permissions.membership_gossip {
                 if let Err(error) = sync_membership_with_peer(
