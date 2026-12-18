@@ -270,12 +270,16 @@ mod tests {
             protocol_version: FEDERATED_RESOLVE_PROTOCOL_VERSION,
             request_id: request.request_id,
             responder_id: "node-c".into(),
-            response_path: vec!["node-a".into(), "node-b".into(), "node-c".into()],
+            response_path: vec!["node-a".into(), "node-c".into()],
             routes: Vec::new(),
             partial: false,
             neighbour_errors: Vec::new(),
         };
         response.validate_for_request(&request, "node-c").unwrap();
+
+        let mut overclaimed = response.clone();
+        overclaimed.response_path = vec!["node-a".into(), "node-b".into(), "node-c".into()];
+        assert!(overclaimed.validate_for_request(&request, "node-c").is_err());
 
         let mut looped = response;
         looped.response_path = vec!["node-a".into(), "node-b".into(), "node-b".into()];
