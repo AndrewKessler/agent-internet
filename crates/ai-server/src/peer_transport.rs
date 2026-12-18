@@ -119,16 +119,11 @@ impl<S> TlsExporter for tokio_rustls::client::TlsStream<S> {
 }
 
 impl<S> TlsExporter for tokio_rustls::server::TlsStream<S> {
-    fn derive_exporter(&mut self, context: &[u8]) -> Result<[u8; TLS_EXPORTER_LEN], String> {
-        let (_, connection) = self.get_mut();
-        let exporter = connection
-            .exporter()
-            .map_err(|error| format!("TLS exporter unavailable: {error}"))?;
-        let mut output = [0u8; TLS_EXPORTER_LEN];
-        exporter
-            .derive(TLS_EXPORTER_LABEL, Some(context), &mut output)
-            .map_err(|error| format!("TLS exporter derivation failed: {error}"))?;
-        Ok(output)
+    fn derive_exporter(&self, context: &[u8]) -> Result<[u8; TLS_EXPORTER_LEN], String> {
+        let (_, connection) = self.get_ref();
+        connection
+            .export_keying_material([0u8; TLS_EXPORTER_LEN], TLS_EXPORTER_LABEL, Some(context))
+            .map_err(|error| format!("TLS exporter derivation failed: {error}"))
     }
 }
 
