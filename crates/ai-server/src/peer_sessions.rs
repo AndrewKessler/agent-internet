@@ -1,4 +1,6 @@
-use ai_core::peer::{PeerAuthenticator, PeerChallenge, PeerProof, PeerRecord, PeerStatus};
+use ai_core::peer::{
+    ChannelBoundPeerProof, PeerAuthenticator, PeerChallenge, PeerProof, PeerRecord, PeerStatus,
+};
 use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
 use std::{collections::HashMap, sync::Mutex};
 
@@ -72,6 +74,27 @@ impl PeerSessions {
             .verify_response(proof, peer, registry, now)?;
 
         self.issue_authenticated_session(peer, now)
+    }
+
+    /// Verify a proof bound to the exporter of the current TLS connection.
+    /// Unlike the legacy bearer-session path, this does not mint a portable token:
+    /// authorization remains attached to the caller's live TLS stream.
+    pub fn complete_channel_bound(
+        &self,
+        bound_proof: &ChannelBoundPeerProof,
+        peer: &PeerRecord,
+        registry: &PeerCryptoRegistry,
+        exporter_binding: &[u8],
+        now: i64,
+    ) -> Result<(), String> {
+        if peer.status != PeerStatus::Approved {
+            return Err("peer is not approved".into());
+        }
+        bound_proof.verify(peer, registry, exporter_binding)?;
+        self.authenticator
+            .lock()
+            .map_err(|_| "peer authenticator lock poisoned".to_string())?
+            .verify_response(&bound_proof.proof, peer, registry, now)
     }
 
     pub fn issue_authenticated_session(
