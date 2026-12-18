@@ -22,6 +22,7 @@ impl RouteStore {
                  origin_id TEXT NOT NULL,
                  service_name TEXT NOT NULL,
                  origin_public_key TEXT NOT NULL,
+                 origin_signature_algorithm TEXT NOT NULL DEFAULT 'ed25519',
                  sequence INTEGER NOT NULL,
                  expires_at INTEGER NOT NULL,
                  withdrawn INTEGER NOT NULL DEFAULT 0,
@@ -31,6 +32,17 @@ impl RouteStore {
              CREATE INDEX IF NOT EXISTS route_state_service_active
                  ON route_state(service_name, withdrawn, expires_at);",
         )?;
+        let columns = {
+            let mut statement = db.prepare("PRAGMA table_info(route_state)")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !columns.iter().any(|column| column == "origin_signature_algorithm") {
+            db.execute(
+                "ALTER TABLE route_state ADD COLUMN origin_signature_algorithm TEXT NOT NULL DEFAULT 'ed25519'",
+                [],
+            )?;
+        }
         Ok(Self { db: Mutex::new(db) })
     }
 
@@ -49,23 +61,25 @@ impl RouteStore {
             .lock()
             .map_err(|_| "route database lock poisoned".to_string())?;
         let transaction = db.transaction().map_err(|error| error.to_string())?;
-        let current: Option<(String, String, i64)> = transaction
+        let current: Option<(String, String, String, i64)> = transaction
             .query_row(
-                "SELECT service_name, origin_public_key, sequence FROM route_state
+                "SELECT service_name, origin_public_key, origin_signature_algorithm, sequence FROM route_state
                  WHERE route_id = ?1 AND origin_id = ?2",
                 params![route.route_id.to_string(), route.origin_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
             .map_err(|error| error.to_string())?;
 
         let update = match current {
-            Some((service_name, public_key, sequence)) => {
+            Some((service_name, public_key, signature_algorithm, sequence)) => {
                 if service_name != route.service_name {
                     return Err("route ID cannot be reused for a different service".into());
                 }
-                if public_key != route.origin_public_key {
-                    return Err("route origin signing key cannot change".into());
+                if public_key != route.origin_public_key
+                    || signature_algorithm != route.origin_signature_algorithm
+                {
+                    return Err("route origin signing key or algorithm cannot change".into());
                 }
                 if route.sequence <= sequence as u64 {
                     return Err("stale route announcement sequence".into());
@@ -78,8 +92,8 @@ impl RouteStore {
         transaction
             .execute(
                 "INSERT INTO route_state
-                 (route_id, origin_id, service_name, origin_public_key, sequence, expires_at, withdrawn, payload)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)
+                 (route_id, origin_id, service_name, origin_public_key, origin_signature_algorithm, sequence, expires_at, withdrawn, payload)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)
                  ON CONFLICT(route_id, origin_id) DO UPDATE SET
                     service_name = excluded.service_name,
                     sequence = excluded.sequence,
@@ -91,6 +105,7 @@ impl RouteStore {
                     route.origin_id,
                     route.service_name,
                     route.origin_public_key,
+                    route.origin_signature_algorithm,
                     route.sequence as i64,
                     route.expires_at,
                     payload
@@ -116,22 +131,24 @@ impl RouteStore {
             .lock()
             .map_err(|_| "route database lock poisoned".to_string())?;
         let transaction = db.transaction().map_err(|error| error.to_string())?;
-        let current: Option<(String, String, i64)> = transaction
+        let current: Option<(String, String, String, i64)> = transaction
             .query_row(
-                "SELECT service_name, origin_public_key, sequence FROM route_state
+                "SELECT service_name, origin_public_key, origin_signature_algorithm, sequence FROM route_state
                  WHERE route_id = ?1 AND origin_id = ?2",
                 params![withdrawal.route_id.to_string(), withdrawal.origin_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
             .map_err(|error| error.to_string())?;
-        let (service_name, public_key, sequence) =
+        let (service_name, public_key, signature_algorithm, sequence) =
             current.ok_or_else(|| "cannot withdraw an unknown route".to_string())?;
         if service_name != withdrawal.service_name {
             return Err("withdrawal service name does not match route".into());
         }
-        if public_key != withdrawal.origin_public_key {
-            return Err("withdrawal signing key does not own this route".into());
+        if public_key != withdrawal.origin_public_key
+            || signature_algorithm != withdrawal.origin_signature_algorithm
+        {
+            return Err("withdrawal signing key or algorithm does not own this route".into());
         }
         if withdrawal.sequence <= sequence as u64 {
             return Err("stale route withdrawal sequence".into());
