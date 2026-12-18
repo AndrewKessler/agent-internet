@@ -30,7 +30,10 @@ pub struct NetworkObservabilityStore {
 impl NetworkObservabilityStore {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         Ok(Self {
-            db: Mutex::new(Connection::open(path)?),
+            db: Mutex::new(Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?),
         })
     }
 
