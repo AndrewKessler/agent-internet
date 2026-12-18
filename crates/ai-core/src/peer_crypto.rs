@@ -1,7 +1,7 @@
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 use ml_dsa::{
     signature::{Signer as MlDsaSigner, Verifier as MlDsaVerifier},
-    B32, KeyInit, MlDsa65, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey,
+    B32, KeyInit, Keypair as MlDsaKeypair, MlDsa65, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey,
     VerifyingKey as MlDsaVerifyingKey,
 };
 use std::{collections::HashMap, sync::Arc};
