@@ -3,6 +3,7 @@ mod peer_store;
 mod route_store;
 
 use ai_core::HealthResponse;
+use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
 use ai_core::registry::{
     RegistryEntry, Revocation, ServiceRecord, SignedRevocation, SignedServiceRecord,
 };
@@ -31,6 +32,8 @@ struct AppState {
     peer_store: Arc<peer_store::PeerStore>,
     _route_store: Arc<route_store::RouteStore>,
     peer_sessions: Arc<peer_sessions::PeerSessions>,
+    crypto_registry: Arc<PeerCryptoRegistry>,
+    local_signer: Option<Arc<PeerSigningKey>>,
     node_id: Option<String>,
     admin_token: Option<Arc<Vec<u8>>>,
 }
@@ -48,6 +51,16 @@ impl AppState {
         path: &FsPath,
         admin_token: Option<String>,
         node_id: Option<String>,
+    ) -> rusqlite::Result<Self> {
+        Self::open_with_peer_crypto(path, admin_token, node_id, None, PeerCryptoRegistry::with_ed25519())
+    }
+
+    fn open_with_peer_crypto(
+        path: &FsPath,
+        admin_token: Option<String>,
+        node_id: Option<String>,
+        local_signer: Option<PeerSigningKey>,
+        crypto_registry: PeerCryptoRegistry,
     ) -> rusqlite::Result<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -75,6 +88,8 @@ impl AppState {
             peer_store: Arc::new(peer_store),
             _route_store: Arc::new(route_store),
             peer_sessions: Arc::new(peer_sessions::PeerSessions::new()),
+            crypto_registry: Arc::new(crypto_registry),
+            local_signer: local_signer.map(Arc::new),
             node_id,
             admin_token: admin_token.map(|token| Arc::new(token.into_bytes())),
         })
@@ -440,12 +455,17 @@ async fn discover(
 #[derive(Debug, Deserialize)]
 struct CreatePeerRequest {
     peer_id: String,
+    #[serde(default = "default_peer_signature_algorithm")]
+    signature_algorithm: String,
     public_key: String,
     endpoint: String,
     #[serde(default)]
     permissions: ai_core::peer::PeerPermissions,
     max_imported_routes: u32,
 }
+
+#[derive(Debug, Deserialize)]
+fn default_peer_signature_algorithm() -> String { "ed25519".into() }
 
 #[derive(Debug, Deserialize)]
 struct SetPeerStatusRequest {
@@ -502,6 +522,7 @@ async fn create_peer(
     let timestamp = now();
     let peer = ai_core::peer::PeerRecord {
         peer_id: request.peer_id,
+        signature_algorithm: request.signature_algorithm,
         public_key: request.public_key,
         endpoint: request.endpoint,
         status: ai_core::peer::PeerStatus::Pending,
@@ -562,9 +583,12 @@ async fn issue_peer_challenge(
         .get(&request.peer_id)
         .map_err(internal_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "peer not found"))?;
+    let signer = state.local_signer.as_deref().ok_or_else(|| {
+        error(StatusCode::SERVICE_UNAVAILABLE, "NODE_PRIVATE_KEY_PATH must be configured")
+    })?;
     state
         .peer_sessions
-        .issue_challenge(local_id, &peer, now())
+        .issue_challenge(local_id, signer, &peer, now())
         .map(Json)
         .map_err(|message| error(StatusCode::FORBIDDEN, message))
 }
@@ -580,9 +604,37 @@ async fn complete_peer_session(
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "peer not found"))?;
     state
         .peer_sessions
-        .complete(&proof, &peer, now())
+        .complete(&proof, &peer, &state.crypto_registry, now())
         .map(Json)
         .map_err(|message| error(StatusCode::UNAUTHORIZED, message))
+}
+
+
+async fn respond_to_peer_challenge(
+    State(state): State<AppState>,
+    Json(challenge): Json<ai_core::peer::PeerChallenge>,
+) -> Result<Json<ai_core::peer::PeerProof>, (StatusCode, Json<ErrorResponse>)> {
+    let local_id = state.node_id.as_deref().ok_or_else(|| {
+        error(StatusCode::SERVICE_UNAVAILABLE, "NODE_ID must be configured")
+    })?;
+    let signer = state.local_signer.as_deref().ok_or_else(|| {
+        error(StatusCode::SERVICE_UNAVAILABLE, "NODE_PRIVATE_KEY_PATH must be configured")
+    })?;
+    let challenger = state
+        .peer_store
+        .get(&challenge.challenger_id)
+        .map_err(internal_error)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "challenge issuer is not a configured peer"))?;
+    ai_core::peer::PeerAuthenticator::respond_to_challenge(
+        &challenge,
+        local_id,
+        signer,
+        &challenger,
+        &state.crypto_registry,
+        now(),
+    )
+    .map(Json)
+    .map_err(|message| error(StatusCode::UNAUTHORIZED, message))
 }
 
 async fn get_peer_session(
@@ -671,6 +723,7 @@ fn app(state: AppState) -> Router {
         .route("/v1/admin/peers/{peer_id}/status", put(set_peer_status))
         .route("/v1/peer/session/challenge", post(issue_peer_challenge))
         .route("/v1/peer/session/verify", post(complete_peer_session))
+        .route("/v1/peer/session/respond", post(respond_to_peer_challenge))
         .route("/v1/peer/session", get(get_peer_session))
         .with_state(state)
 }
@@ -684,8 +737,27 @@ async fn main() {
         panic!("ADMIN_TOKEN must contain at least 32 characters");
     }
     let node_id = env::var("NODE_ID").ok();
-    let state = AppState::open_with_identity(FsPath::new(&database_path), admin_token, node_id)
-        .expect("Failed to open registry database");
+    let crypto_registry = PeerCryptoRegistry::with_ed25519();
+    let local_signer = env::var("NODE_PRIVATE_KEY_PATH")
+        .ok()
+        .map(|path| {
+            let algorithm = env::var("NODE_SIGNATURE_ALGORITHM")
+                .unwrap_or_else(|_| "ed25519".into());
+            let secret_hex = std::fs::read_to_string(path)
+                .expect("Failed to read NODE_PRIVATE_KEY_PATH");
+            let secret = hex::decode(secret_hex.trim())
+                .expect("Node private key file must contain hexadecimal key material");
+            PeerSigningKey::from_secret(&crypto_registry, &algorithm, secret)
+                .expect("Configured node signature algorithm/key is unsupported or invalid")
+        });
+    let state = AppState::open_with_peer_crypto(
+        FsPath::new(&database_path),
+        admin_token,
+        node_id,
+        local_signer,
+        crypto_registry,
+    )
+    .expect("Failed to open registry database");
     let application = app(state);
     let port = env::var("PORT")
         .ok()
