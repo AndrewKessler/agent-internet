@@ -9,8 +9,9 @@ use crate::{
     peer_sessions::PeerSessions,
     peer_store::PeerStore,
     peer_transport::{
-        AuthenticatedPeerChannel, connect_and_authenticate_peer, read_peer_frame, read_peer_handshake_frame,
-        respond_peer_handshake_with_challenge, tls_acceptor, write_peer_frame,
+        AuthenticatedPeerChannel, connect_and_authenticate_peer, read_peer_frame,
+        read_peer_handshake_frame, respond_peer_handshake_with_challenge, tls_acceptor,
+        write_peer_frame,
     },
     peer_wire::PeerWireMessage,
     route_store::RouteStore,
