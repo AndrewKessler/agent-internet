@@ -370,6 +370,7 @@ impl RouteStore {
         now: i64,
         limit: usize,
         exclude_peer_id: &str,
+        offset: usize,
     ) -> Result<Vec<SignedRouteEnvelope>, String> {
         let db = self
             .db
@@ -379,11 +380,11 @@ impl RouteStore {
             .prepare(
                 "SELECT payload FROM route_state
                  WHERE withdrawn = 0 AND expires_at > ?1 AND learned_from != ?2
-                 ORDER BY service_name, origin_id, route_id LIMIT ?3",
+                 ORDER BY service_name, origin_id, route_id LIMIT ?3 OFFSET ?4",
             )
             .map_err(|error| error.to_string())?;
         let rows = statement
-            .query_map(params![now, exclude_peer_id, limit as i64], |row| {
+            .query_map(params![now, exclude_peer_id, limit as i64, offset as i64], |row| {
                 row.get::<_, String>(0)
             })
             .map_err(|error| error.to_string())?;
@@ -398,6 +399,7 @@ impl RouteStore {
         &self,
         local_peer_id: &str,
         limit: usize,
+        offset: usize,
     ) -> Result<Vec<SignedRouteWithdrawal>, String> {
         let db = self
             .db
@@ -407,11 +409,11 @@ impl RouteStore {
             .prepare(
                 "SELECT withdrawal_payload FROM route_state
                  WHERE withdrawn = 1 AND origin_id = ?1 AND withdrawal_payload IS NOT NULL
-                 ORDER BY route_id LIMIT ?2",
+                 ORDER BY route_id LIMIT ?2 OFFSET ?3",
             )
             .map_err(|error| error.to_string())?;
         let rows = statement
-            .query_map(params![local_peer_id, limit as i64], |row| {
+            .query_map(params![local_peer_id, limit as i64, offset as i64], |row| {
                 row.get::<_, String>(0)
             })
             .map_err(|error| error.to_string())?;
