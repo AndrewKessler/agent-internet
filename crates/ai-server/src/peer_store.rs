@@ -146,6 +146,7 @@ mod tests {
     fn peer(key: &SigningKey, peer_id: &str) -> PeerRecord {
         PeerRecord {
             peer_id: peer_id.into(),
+            signature_algorithm: "ed25519".into(),
             public_key: hex::encode(key.verifying_key().to_bytes()),
             endpoint: format!("https://{peer_id}.example.test"),
             status: PeerStatus::Pending,
