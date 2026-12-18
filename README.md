@@ -129,6 +129,10 @@ Bootstrap is not permissionless discovery: each side must explicitly approve and
 
 Approved neighbours can exchange bounded peer-discovery hints when the local `membership_gossip` permission is explicitly enabled. Hints are stored separately from trusted peer configuration, expire after 24 hours, and never trigger automatic approval or outbound connections. See [M4 membership gossip](docs/m4-membership-gossip.md) for the protocol and operator review workflow.
 
+## M4.3 verified peer join
+
+An operator can initiate a first-contact proof-of-possession check for an unexpired M4.2 candidate using `POST /v1/admin/membership/candidates/{peer_id}/verify`. The exchange uses the existing hybrid-only TLS transport and an algorithm-agile signed challenge bound to the live TLS exporter. A successful proof creates a `pending` peer record only; it does not approve the peer, create a session, activate a neighbour or automatically grant route-exchange permissions. Explicit operator approval remains required. See [M4.3 verified peer join](docs/m4.3-verified-peer-join.md).
+
 ## M3 federated routing
 
 M3 extends the registry toward a federation of independently operated Agent Internet nodes. Current implementation includes algorithm-agile signed route announcements and withdrawals, multi-candidate route state, forwarding-chain verification, peer lifecycle and permissions, persistent peer and route stores, mutual application-signature challenge-response, and an initial operator peer-management API.
