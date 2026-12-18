@@ -624,6 +624,114 @@ mod tests {
         (status, value)
     }
 
+    async fn send_bearer(
+        router: Router,
+        method: &str,
+        uri: String,
+        token: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"));
+        if body.is_some() {
+            builder = builder.header("content-type", "application/json");
+        }
+        let request = builder
+            .body(
+                body.map(|value| Body::from(value.to_string()))
+                    .unwrap_or_else(Body::empty),
+            )
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn peer_operator_api_requires_token_and_controls_peer_lifecycle() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("registry.sqlite3");
+        let token = "test-operator-token-with-more-than-32-characters";
+        let state = AppState::open_with_admin_token(&path, Some(token.into())).unwrap();
+        let router = app(state);
+        let (status, _) = send(
+            router.clone(),
+            "GET",
+            "/v1/admin/peers".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, _) = send_bearer(
+            router.clone(),
+            "GET",
+            "/v1/admin/peers".into(),
+            "wrong-token",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let key = SigningKey::from_bytes(&[121u8; 32]);
+        let request = serde_json::json!({
+            "peer_id": "node-b",
+            "public_key": hex::encode(key.verifying_key().to_bytes()),
+            "endpoint": "https://node-b.example.test",
+            "max_imported_routes": 250
+        });
+        let (status, created) = send_bearer(
+            router.clone(),
+            "POST",
+            "/v1/admin/peers".into(),
+            token,
+            Some(request),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(created["status"], "pending");
+
+        let (status, listed) = send_bearer(
+            router.clone(),
+            "GET",
+            "/v1/admin/peers".into(),
+            token,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+
+        let (status, approved) = send_bearer(
+            router.clone(),
+            "PUT",
+            "/v1/admin/peers/node-b/status".into(),
+            token,
+            Some(serde_json::json!({"status":"approved"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(approved["status"], "approved");
+
+        let (status, _) = send_bearer(
+            router,
+            "PUT",
+            "/v1/admin/peers/node-b/status".into(),
+            token,
+            Some(serde_json::json!({"status":"revoked"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
     #[tokio::test]
     async fn registry_api_persists_and_enforces_the_lifecycle() {
         let directory = tempfile::tempdir().unwrap();
