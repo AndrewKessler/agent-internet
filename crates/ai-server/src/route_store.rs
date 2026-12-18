@@ -1,4 +1,7 @@
 use ai_core::{
+    forwarding::SignedRouteEnvelope,
+    peer::{PeerRecord, PeerStatus},
+    peer_crypto::{PeerCryptoRegistry, PeerSigningKey},
     route_table::RouteUpdate,
     routing::{SignedRouteAnnouncement, SignedRouteWithdrawal},
 };
@@ -27,6 +30,8 @@ impl RouteStore {
                  expires_at INTEGER NOT NULL,
                  withdrawn INTEGER NOT NULL DEFAULT 0,
                  payload TEXT,
+                 learned_from TEXT NOT NULL DEFAULT '',
+                 withdrawal_payload TEXT,
                  PRIMARY KEY (route_id, origin_id)
              );
              CREATE INDEX IF NOT EXISTS route_state_service_active
@@ -46,16 +51,87 @@ impl RouteStore {
                 [],
             )?;
         }
+        let columns = {
+            let mut statement = db.prepare("PRAGMA table_info(route_state)")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !columns.iter().any(|column| column == "learned_from") {
+            db.execute(
+                "ALTER TABLE route_state ADD COLUMN learned_from TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !columns.iter().any(|column| column == "withdrawal_payload") {
+            db.execute(
+                "ALTER TABLE route_state ADD COLUMN withdrawal_payload TEXT",
+                [],
+            )?;
+        }
         Ok(Self { db: Mutex::new(db) })
     }
 
+    /// Compatibility path for locally originated announcements and existing tests.
+    /// Network imports must use apply_envelope so advertiser identity and quotas
+    /// are checked against the authenticated peer record.
     pub fn apply_announcement(
         &self,
         signed: &SignedRouteAnnouncement,
         now: i64,
     ) -> Result<RouteUpdate, String> {
-        signed.validate_at(now)?;
-        let route = &signed.announcement;
+        let envelope = SignedRouteEnvelope::from_origin(signed.clone())?;
+        let origin_id = signed.announcement.origin_id.clone();
+        self.apply_envelope_inner(&envelope, &origin_id, usize::MAX, usize::MAX, now)
+    }
+
+    /// Apply a route envelope received on an authenticated peer channel.
+    /// The envelope's immediate advertiser must exactly match the approved
+    /// peer's configured identity, and import quotas are enforced transactionally.
+    pub fn apply_envelope(
+        &self,
+        envelope: &SignedRouteEnvelope,
+        peer: &PeerRecord,
+        receiver_id: &str,
+        registry: &PeerCryptoRegistry,
+        now: i64,
+    ) -> Result<RouteUpdate, String> {
+        peer.validate()?;
+        if peer.status != PeerStatus::Approved || !peer.permissions.import_routes {
+            return Err("peer is not approved to import routes".into());
+        }
+        envelope.validate_for(receiver_id, now)?;
+        let (advertiser_id, advertiser_algorithm, advertiser_key) =
+            envelope.immediate_advertiser();
+        if advertiser_id != peer.peer_id
+            || advertiser_algorithm != peer.signature_algorithm
+            || advertiser_key != peer.public_key
+        {
+            return Err("route immediate advertiser does not match the authenticated peer".into());
+        }
+        registry.provider(&envelope.announcement.announcement.origin_signature_algorithm)?;
+        for hop in &envelope.hops {
+            registry.provider(&hop.signature_algorithm)?;
+        }
+        self.apply_envelope_inner(
+            envelope,
+            &peer.peer_id,
+            peer.max_imported_routes as usize,
+            MAX_ACTIVE_IMPORTED_ROUTES,
+            now,
+        )
+    }
+
+    fn apply_envelope_inner(
+        &self,
+        envelope: &SignedRouteEnvelope,
+        learned_from: &str,
+        per_peer_limit: usize,
+        global_limit: usize,
+        now: i64,
+    ) -> Result<RouteUpdate, String> {
+        envelope.announcement.validate_at(now)?;
+        envelope.verify()?;
+        let route = &envelope.announcement.announcement;
         if route.sequence > i64::MAX as u64 {
             return Err("route sequence exceeds the supported storage range".into());
         }
@@ -64,18 +140,18 @@ impl RouteStore {
             .lock()
             .map_err(|_| "route database lock poisoned".to_string())?;
         let transaction = db.transaction().map_err(|error| error.to_string())?;
-        let current: Option<(String, String, String, i64)> = transaction
+        let current: Option<(String, String, String, i64, String)> = transaction
             .query_row(
-                "SELECT service_name, origin_public_key, origin_signature_algorithm, sequence FROM route_state
-                 WHERE route_id = ?1 AND origin_id = ?2",
+                "SELECT service_name, origin_public_key, origin_signature_algorithm, sequence, learned_from
+                 FROM route_state WHERE route_id = ?1 AND origin_id = ?2",
                 params![route.route_id.to_string(), route.origin_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .optional()
             .map_err(|error| error.to_string())?;
 
         let update = match current {
-            Some((service_name, public_key, signature_algorithm, sequence)) => {
+            Some((service_name, public_key, signature_algorithm, sequence, existing_advertiser)) => {
                 if service_name != route.service_name {
                     return Err("route ID cannot be reused for a different service".into());
                 }
@@ -84,25 +160,55 @@ impl RouteStore {
                 {
                     return Err("route origin signing key or algorithm cannot change".into());
                 }
+                if existing_advertiser != learned_from {
+                    return Err("route is already retained through a different immediate advertiser".into());
+                }
                 if route.sequence <= sequence as u64 {
                     return Err("stale route announcement sequence".into());
                 }
                 RouteUpdate::Updated
             }
-            None => RouteUpdate::Inserted,
+            None => {
+                let peer_count: i64 = transaction
+                    .query_row(
+                        "SELECT COUNT(*) FROM route_state
+                         WHERE learned_from = ?1 AND withdrawn = 0 AND expires_at > ?2",
+                        params![learned_from, now],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| error.to_string())?;
+                if peer_count as usize >= per_peer_limit {
+                    return Err("per-peer imported route quota reached".into());
+                }
+                let global_count: i64 = transaction
+                    .query_row(
+                        "SELECT COUNT(*) FROM route_state
+                         WHERE withdrawn = 0 AND expires_at > ?1",
+                        [now],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| error.to_string())?;
+                if global_count as usize >= global_limit {
+                    return Err("global imported route limit reached".into());
+                }
+                RouteUpdate::Inserted
+            }
         };
-        let payload = serde_json::to_string(signed).map_err(|error| error.to_string())?;
+
+        let payload = serde_json::to_string(envelope).map_err(|error| error.to_string())?;
         transaction
             .execute(
                 "INSERT INTO route_state
-                 (route_id, origin_id, service_name, origin_public_key, origin_signature_algorithm, sequence, expires_at, withdrawn, payload)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)
+                 (route_id, origin_id, service_name, origin_public_key, origin_signature_algorithm,
+                  sequence, expires_at, withdrawn, payload, learned_from, withdrawal_payload)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, NULL)
                  ON CONFLICT(route_id, origin_id) DO UPDATE SET
                     service_name = excluded.service_name,
                     sequence = excluded.sequence,
                     expires_at = excluded.expires_at,
                     withdrawn = 0,
-                    payload = excluded.payload",
+                    payload = excluded.payload,
+                    withdrawal_payload = NULL",
                 params![
                     route.route_id.to_string(),
                     route.origin_id,
@@ -111,7 +217,8 @@ impl RouteStore {
                     route.origin_signature_algorithm,
                     route.sequence as i64,
                     route.expires_at,
-                    payload
+                    payload,
+                    learned_from
                 ],
             )
             .map_err(|error| error.to_string())?;
@@ -158,12 +265,13 @@ impl RouteStore {
         }
         transaction
             .execute(
-                "UPDATE route_state SET sequence = ?3, withdrawn = 1, payload = NULL
+                "UPDATE route_state SET sequence = ?3, withdrawn = 1, payload = NULL, withdrawal_payload = ?4
                  WHERE route_id = ?1 AND origin_id = ?2",
                 params![
                     withdrawal.route_id.to_string(),
                     withdrawal.origin_id,
-                    withdrawal.sequence as i64
+                    withdrawal.sequence as i64,
+                    serde_json::to_string(signed).map_err(|error| error.to_string())?
                 ],
             )
             .map_err(|error| error.to_string())?;
@@ -176,6 +284,18 @@ impl RouteStore {
         service_name: &str,
         now: i64,
     ) -> Result<Vec<SignedRouteAnnouncement>, String> {
+        Ok(self
+            .candidate_envelopes(service_name, now)?
+            .into_iter()
+            .map(|envelope| envelope.announcement)
+            .collect())
+    }
+
+    pub fn candidate_envelopes(
+        &self,
+        service_name: &str,
+        now: i64,
+    ) -> Result<Vec<SignedRouteEnvelope>, String> {
         let db = self
             .db
             .lock()
@@ -192,12 +312,83 @@ impl RouteStore {
             .map_err(|error| error.to_string())?;
         rows.map(|row| {
             let payload = row.map_err(|error| error.to_string())?;
-            let signed: SignedRouteAnnouncement =
-                serde_json::from_str(&payload).map_err(|error| error.to_string())?;
-            signed.validate_at(now)?;
-            Ok(signed)
+            decode_envelope(&payload, now)
         })
         .collect()
+    }
+
+    pub fn all_candidate_envelopes(
+        &self,
+        now: i64,
+        limit: usize,
+    ) -> Result<Vec<SignedRouteEnvelope>, String> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "route database lock poisoned".to_string())?;
+        let mut statement = db
+            .prepare(
+                "SELECT payload FROM route_state
+                 WHERE withdrawn = 0 AND expires_at > ?1
+                 ORDER BY service_name, origin_id, route_id LIMIT ?2",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map(params![now, limit as i64], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?;
+        rows.map(|row| {
+            let payload = row.map_err(|error| error.to_string())?;
+            decode_envelope(&payload, now)
+        })
+        .collect()
+    }
+
+    /// Invalidate all routes learned directly through a suspended or revoked
+    /// peer. Sequence tombstones remain so stale announcements cannot revive them.
+    pub fn invalidate_peer_routes(&self, peer_id: &str) -> Result<usize, String> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "route database lock poisoned".to_string())?;
+        db.execute(
+            "UPDATE route_state SET withdrawn = 1, payload = NULL
+             WHERE learned_from = ?1 AND withdrawn = 0",
+            [peer_id],
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    /// Accept a withdrawal only from its origin peer in this first exchange
+    /// slice. Forwarded withdrawal envelopes are a subsequent protocol step.
+    pub fn apply_withdrawal_from(
+        &self,
+        signed: &SignedRouteWithdrawal,
+        peer: &PeerRecord,
+        now: i64,
+    ) -> Result<RouteUpdate, String> {
+        if peer.status != PeerStatus::Approved || !peer.permissions.import_routes {
+            return Err("peer is not approved to import route withdrawals".into());
+        }
+        if signed.withdrawal.origin_id != peer.peer_id {
+            return Err("only the route origin may withdraw it in this protocol version".into());
+        }
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "route database lock poisoned".to_string())?;
+        let learned_from: Option<String> = db
+            .query_row(
+                "SELECT learned_from FROM route_state WHERE route_id = ?1 AND origin_id = ?2",
+                params![signed.withdrawal.route_id.to_string(), signed.withdrawal.origin_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        if learned_from.as_deref() != Some(peer.peer_id.as_str()) {
+            return Err("withdrawal was not received from the peer that advertised this route".into());
+        }
+        drop(db);
+        self.apply_withdrawal(signed, now)
     }
 
     pub fn retained_route_count(&self) -> Result<usize, String> {
@@ -210,6 +401,19 @@ impl RouteStore {
             .map_err(|error| error.to_string())?;
         Ok(count as usize)
     }
+}
+
+const MAX_ACTIVE_IMPORTED_ROUTES: usize = 10_000;
+
+fn decode_envelope(payload: &str, now: i64) -> Result<SignedRouteEnvelope, String> {
+    if let Ok(envelope) = serde_json::from_str::<SignedRouteEnvelope>(payload) {
+        envelope.announcement.validate_at(now)?;
+        envelope.verify()?;
+        return Ok(envelope);
+    }
+    let announcement: SignedRouteAnnouncement =
+        serde_json::from_str(payload).map_err(|error| error.to_string())?;
+    SignedRouteEnvelope::from_origin(announcement)
 }
 
 #[cfg(test)]
