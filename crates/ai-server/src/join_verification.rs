@@ -283,9 +283,8 @@ pub async fn verify_candidate(
         .await
         .map_err(|_| "candidate TLS handshake timed out".to_string())?
         .map_err(|error| format!("candidate TLS handshake failed: {error}"))?;
-    let challenge = JoinVerificationChallenge::issue(
-        local_peer_id, local_signer, &candidate.peer_id, now,
-    )?;
+    let challenge =
+        JoinVerificationChallenge::issue(local_peer_id, local_signer, &candidate.peer_id, now)?;
     let binding = exporter_binding(&tls, local_peer_id, &candidate.peer_id)?;
     write_peer_frame(
         &mut tls,
@@ -332,13 +331,34 @@ mod tests {
             JoinVerificationChallenge::issue("node-a", &challenger, "node-b", 1_000).unwrap();
         let exporter = [0x5a; 32];
         let proof = JoinVerificationProof::respond(
-            &challenge, "node-b", &candidate_signer, &registry, &exporter, 1_001,
+            &challenge,
+            "node-b",
+            &candidate_signer,
+            &registry,
+            &exporter,
+            1_001,
         )
         .unwrap();
 
-        proof.verify(&challenge, &candidate, &registry, &exporter, 1_002).unwrap();
-        assert!(proof.verify(&challenge, &candidate, &registry, &[0x5b; 32], 1_002).is_err());
-        assert!(proof.verify(&challenge, &candidate, &registry, &exporter, challenge.expires_at).is_err());
+        proof
+            .verify(&challenge, &candidate, &registry, &exporter, 1_002)
+            .unwrap();
+        assert!(
+            proof
+                .verify(&challenge, &candidate, &registry, &[0x5b; 32], 1_002)
+                .is_err()
+        );
+        assert!(
+            proof
+                .verify(
+                    &challenge,
+                    &candidate,
+                    &registry,
+                    &exporter,
+                    challenge.expires_at
+                )
+                .is_err()
+        );
     }
 
     #[test]
@@ -351,15 +371,36 @@ mod tests {
             JoinVerificationChallenge::issue("node-a", &challenger, "node-b", 2_000).unwrap();
         let exporter = [0x61; 32];
         let proof = JoinVerificationProof::respond(
-            &challenge, "node-b", &actual_signer, &registry, &exporter, 2_001,
+            &challenge,
+            "node-b",
+            &actual_signer,
+            &registry,
+            &exporter,
+            2_001,
         )
         .unwrap();
-        assert!(proof.verify(
-            &challenge, &candidate("node-b", &substituted_signer), &registry, &exporter, 2_002,
-        ).is_err());
-        assert!(JoinVerificationProof::respond(
-            &challenge, "node-c", &actual_signer, &registry, &exporter, 2_001,
-        ).is_err());
+        assert!(
+            proof
+                .verify(
+                    &challenge,
+                    &candidate("node-b", &substituted_signer),
+                    &registry,
+                    &exporter,
+                    2_002,
+                )
+                .is_err()
+        );
+        assert!(
+            JoinVerificationProof::respond(
+                &challenge,
+                "node-c",
+                &actual_signer,
+                &registry,
+                &exporter,
+                2_001,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -369,13 +410,25 @@ mod tests {
         let candidate_signer = signer(&registry, 37);
         let challenge =
             JoinVerificationChallenge::issue("node-a", &challenger, "node-b", 3_000).unwrap();
-        assert!(challenge.verify_at(&registry, challenge.expires_at).is_err());
+        assert!(
+            challenge
+                .verify_at(&registry, challenge.expires_at)
+                .is_err()
+        );
         let mut tampered = challenge.clone();
         tampered.target_peer_id = "node-c".into();
         assert!(tampered.verify_at(&registry, 3_001).is_err());
-        assert!(JoinVerificationProof::respond(
-            &challenge, "node-b", &candidate_signer, &registry, &[0x71; 32], challenge.expires_at,
-        ).is_err());
+        assert!(
+            JoinVerificationProof::respond(
+                &challenge,
+                "node-b",
+                &candidate_signer,
+                &registry,
+                &[0x71; 32],
+                challenge.expires_at,
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -386,15 +439,18 @@ mod tests {
         let server_config = rustls::ServerConfig::builder_with_provider(
             crate::peer_transport::hybrid_crypto_provider(),
         )
-        .with_protocol_versions(&[&rustls::version::TLS13]).unwrap()
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
         .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], key).unwrap();
+        .with_single_cert(vec![certificate.clone()], key)
+        .unwrap();
         let mut roots = RootCertStore::empty();
         roots.add(certificate).unwrap();
         let client_config = rustls::ClientConfig::builder_with_provider(
             crate::peer_transport::hybrid_crypto_provider(),
         )
-        .with_protocol_versions(&[&rustls::version::TLS13]).unwrap()
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
 
@@ -422,15 +478,32 @@ mod tests {
                 _ => panic!("expected join verification challenge"),
             };
             respond_on_channel(
-                tls, challenge, "node-b", &server_signer, &server_registry, unix_now(),
-            ).await.unwrap();
+                tls,
+                challenge,
+                "node-b",
+                &server_signer,
+                &server_registry,
+                unix_now(),
+            )
+            .await
+            .unwrap();
         });
 
         let client = Arc::new(client_config);
         verify_candidate(
-            &candidate, "node-a", &challenger, &registry, client, unix_now(),
-        ).await.unwrap();
-        tokio::time::timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
+            &candidate,
+            "node-a",
+            &challenger,
+            &registry,
+            client,
+            unix_now(),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     fn unix_now() -> i64 {
