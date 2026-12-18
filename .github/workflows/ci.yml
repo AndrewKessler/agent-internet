@@ -7,6 +7,9 @@ on:
       - "feature/**"
   pull_request:
 
+permissions:
+  contents: write
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -15,6 +18,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
+      - name: Resolve dependencies and refresh lockfile
+        run: cargo check --workspace
+      - name: Commit refreshed lockfile on branch pushes
+        if: github.event_name == 'push'
+        run: |
+          if git diff --quiet -- Cargo.lock; then
+            echo "Cargo.lock is already current"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.lock
+          git commit -m "chore: update Cargo.lock for M3 cryptography"
+          git push
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Test workspace
