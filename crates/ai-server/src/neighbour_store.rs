@@ -209,14 +209,18 @@ impl NeighbourStore {
             .collect();
 
         if active.len() < MAX_ACTIVE_NEIGHBOURS {
-            let mut candidates: Vec<_> = peers
-                .iter()
-                .filter(|peer| eligible.contains(&peer.peer_id) && !active.contains(&peer.peer_id))
-                .filter(|peer| {
-                    self.get(&peer.peer_id)?
-                        .is_none_or(|record| record.next_attempt_at <= now)
-                })
-                .collect();
+            let mut candidates = Vec::new();
+            for peer in peers {
+                if !eligible.contains(&peer.peer_id) || active.contains(&peer.peer_id) {
+                    continue;
+                }
+                if self
+                    .get(&peer.peer_id)?
+                    .is_none_or(|record| record.next_attempt_at <= now)
+                {
+                    candidates.push(peer);
+                }
+            }
             candidates.sort_by_key(|peer| selection_score(local_peer_id, &peer.peer_id));
 
             for peer in candidates {
