@@ -89,30 +89,26 @@ impl NeighbourStore {
             .lock()
             .map_err(|_| "neighbour database lock poisoned".to_string())?;
         let transaction = db.transaction().map_err(|error| error.to_string())?;
-        let current_active: Option<bool> = transaction
+        // Contact success is health information, not an authorization or
+        // neighbour-selection decision. Preserve the current selection state;
+        // refresh() alone activates peers that are still approved and
+        // permissioned. This also prevents a late response from reactivating a
+        // peer that an operator has just suspended or revoked.
+        let active: bool = transaction
             .query_row(
                 "SELECT active FROM peer_neighbours WHERE peer_id = ?1",
                 [peer_id],
                 |row| row.get::<_, i64>(0).map(|value| value != 0),
             )
             .optional()
-            .map_err(|error| error.to_string())?;
-        let active_count: i64 = transaction
-            .query_row(
-                "SELECT COUNT(*) FROM peer_neighbours WHERE active = 1",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|error| error.to_string())?;
-        let active =
-            current_active.unwrap_or(false) || (active_count as usize) < MAX_ACTIVE_NEIGHBOURS;
+            .map_err(|error| error.to_string())?
+            .unwrap_or(false);
         transaction
             .execute(
                 "INSERT INTO peer_neighbours
                  (peer_id, active, last_success_at, consecutive_failures, next_attempt_at, last_error)
                  VALUES (?1, ?2, ?3, 0, ?3, NULL)
                  ON CONFLICT(peer_id) DO UPDATE SET
-                    active = ?2,
                     last_success_at = ?3,
                     consecutive_failures = 0,
                     next_attempt_at = ?3,
@@ -389,6 +385,56 @@ mod tests {
         assert!(store.refresh(&peers, "node-local", 107).unwrap().is_empty());
         assert_eq!(
             store.refresh(&peers, "node-local", 108).unwrap(),
+            vec!["node-a"]
+        );
+    }
+
+    #[test]
+    fn successful_contact_does_not_activate_an_unselected_peer() {
+        let directory = tempdir().unwrap();
+        let store = NeighbourStore::open(&directory.path().join("unselected.sqlite3")).unwrap();
+
+        assert!(!store.record_success("unknown-node", 100).unwrap());
+        let record = store.get("unknown-node").unwrap().unwrap();
+        assert!(!record.active);
+        assert_eq!(record.last_success_at, Some(100));
+    }
+
+    #[test]
+    fn successful_contact_does_not_reactivate_an_operator_deactivated_peer() {
+        let directory = tempdir().unwrap();
+        let store = NeighbourStore::open(&directory.path().join("deactivated.sqlite3")).unwrap();
+        let peers = vec![peer("node-a", PeerStatus::Approved)];
+        store.refresh(&peers, "node-local", 100).unwrap();
+        store.deactivate("node-a").unwrap();
+
+        assert!(!store.record_success("node-a", 101).unwrap());
+        assert!(!store.get("node-a").unwrap().unwrap().active);
+        assert!(store.refresh(&peers, "node-local", 102).unwrap().contains(&"node-a".into()));
+    }
+
+    #[test]
+    fn liveness_and_retry_deadline_survive_reopening_the_database() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("persistent-liveness.sqlite3");
+        let peers = vec![peer("node-a", PeerStatus::Approved)];
+        {
+            let store = NeighbourStore::open(&path).unwrap();
+            store.refresh(&peers, "node-local", 100).unwrap();
+            store.record_failure("node-a", 101, "timeout").unwrap();
+            store.record_failure("node-a", 102, "timeout").unwrap();
+            let failed = store.record_failure("node-a", 103, "timeout").unwrap();
+            assert!(!failed.active);
+            assert_eq!(failed.next_attempt_at, 108);
+        }
+
+        let reopened = NeighbourStore::open(&path).unwrap();
+        let restored = reopened.get("node-a").unwrap().unwrap();
+        assert_eq!(restored.consecutive_failures, 3);
+        assert_eq!(restored.next_attempt_at, 108);
+        assert!(reopened.refresh(&peers, "node-local", 107).unwrap().is_empty());
+        assert_eq!(
+            reopened.refresh(&peers, "node-local", 108).unwrap(),
             vec!["node-a"]
         );
     }
