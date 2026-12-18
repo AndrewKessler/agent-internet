@@ -542,7 +542,6 @@ async fn create_peer(
     Ok((StatusCode::CREATED, Json(peer)))
 }
 
-
 #[derive(Debug, Deserialize)]
 struct PeerChallengeRequest {
     peer_id: String,
@@ -594,12 +593,22 @@ async fn get_peer_session(
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "peer session bearer token required"))?;
+        .ok_or_else(|| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "peer session bearer token required",
+            )
+        })?;
     let session = state
         .peer_sessions
         .authenticate(token, now())
         .map_err(internal_error)?
-        .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "peer session is invalid or expired"))?;
+        .ok_or_else(|| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "peer session is invalid or expired",
+            )
+        })?;
     let peer = state
         .peer_store
         .get(&session.peer_id)
@@ -609,7 +618,10 @@ async fn get_peer_session(
             .peer_sessions
             .revoke_peer_sessions(&session.peer_id)
             .map_err(internal_error)?;
-        return Err(error(StatusCode::UNAUTHORIZED, "peer is no longer approved"));
+        return Err(error(
+            StatusCode::UNAUTHORIZED,
+            "peer is no longer approved",
+        ));
     }
     Ok(Json(session))
 }
@@ -911,14 +923,8 @@ mod tests {
             .peer_store
             .set_status("node-b", ai_core::peer::PeerStatus::Suspended, now())
             .unwrap();
-        let (status, _) = send_bearer(
-            app(state),
-            "GET",
-            "/v1/peer/session".into(),
-            &token,
-            None,
-        )
-        .await;
+        let (status, _) =
+            send_bearer(app(state), "GET", "/v1/peer/session".into(), &token, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
