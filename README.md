@@ -125,6 +125,10 @@ M4.1 adds operator-pinned bootstrap peer configuration. Set `BOOTSTRAP_PEERS_PAT
 
 Bootstrap is not permissionless discovery: each side must explicitly approve and pin the other's signing identity. See [M4 bootstrap and join](docs/m4-bootstrap-and-join.md) for the file format and setup sequence.
 
+## M4.2 membership candidate gossip
+
+Approved neighbours can exchange bounded peer-discovery hints when the local `membership_gossip` permission is explicitly enabled. Hints are stored separately from trusted peer configuration, expire after 24 hours, and never trigger automatic approval or outbound connections. See [M4 membership gossip](docs/m4-membership-gossip.md) for the protocol and operator review workflow.
+
 ## M3 federated routing
 
 M3 extends the registry toward a federation of independently operated Agent Internet nodes. Current implementation includes algorithm-agile signed route announcements and withdrawals, multi-candidate route state, forwarding-chain verification, peer lifecycle and permissions, persistent peer and route stores, mutual application-signature challenge-response, and an initial operator peer-management API.
