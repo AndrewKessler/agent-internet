@@ -480,6 +480,30 @@ impl RouteStore {
         self.apply_withdrawal(signed, now)
     }
 
+    pub fn latest_sequence(
+        &self,
+        route_id: uuid::Uuid,
+        origin_id: &str,
+    ) -> Result<Option<u64>, String> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "route database lock poisoned".to_string())?;
+        let sequence: Option<i64> = db
+            .query_row(
+                "SELECT sequence FROM route_state WHERE route_id = ?1 AND origin_id = ?2",
+                params![route_id.to_string(), origin_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        sequence
+            .map(|value| {
+                u64::try_from(value).map_err(|_| "stored route sequence is negative".to_string())
+            })
+            .transpose()
+    }
+
     pub fn retained_route_count(&self) -> Result<usize, String> {
         let db = self
             .db
