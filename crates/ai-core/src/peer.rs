@@ -105,8 +105,10 @@ impl PeerRegistry {
             return Err("configured peer limit reached".into());
         }
         if let Some(existing) = self.peers.get(&peer.peer_id) {
-            if existing.public_key != peer.public_key {
-                return Err("peer public key cannot be changed by an ordinary update".into());
+            if existing.public_key != peer.public_key
+                || existing.signature_algorithm != peer.signature_algorithm
+            {
+                return Err("peer public key or signature algorithm cannot be changed by an ordinary update".into());
             }
         }
         self.peers.insert(peer.peer_id.clone(), peer);
