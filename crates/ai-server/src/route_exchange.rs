@@ -10,7 +10,7 @@ use crate::{
     peer_store::PeerStore,
     peer_transport::{
         AuthenticatedPeerChannel, connect_and_authenticate_peer, read_peer_frame,
-        respond_peer_handshake, tls_acceptor, write_peer_frame,
+        respond_peer_handshake_with_challenge, tls_acceptor, write_peer_frame,
     },
     peer_wire::PeerWireMessage,
     route_store::RouteStore,
@@ -526,42 +526,63 @@ pub async fn run_peer_listener(
                     .await
                     .map_err(|_| "inbound peer TLS handshake timed out".to_string())?
                     .map_err(|error| format!("inbound peer TLS handshake failed: {error}"))?;
-                let channel = respond_peer_handshake(
-                    tls,
-                    &local_peer_id,
-                    &local_signer,
-                    &peer_store,
-                    &crypto_registry,
-                    unix_now(),
-                )
-                .await?;
-                let authenticated_peer_id = channel.peer_id().to_string();
-                match handle_inbound_route_exchange(
-                    channel,
-                    peer_store,
-                    route_store,
-                    membership_store,
-                    crypto_registry,
-                    &local_peer_id,
-                    local_signer,
-                    neighbour_store.clone(),
-                    sessions,
-                    client_config,
-                    coordinator,
-                )
-                .await
+                // The first frame selects either the established-peer handshake
+                // or the deliberately unauthenticated first-contact join proof.
+                let first: serde_json::Value = read_peer_frame(&mut tls).await?;
+                if first.get("message_type").and_then(serde_json::Value::as_str)
+                    == Some("join_verification_challenge")
                 {
-                    Ok(()) => {
-                        neighbour_store.record_success(&authenticated_peer_id, unix_now())?;
-                        Ok(())
-                    }
-                    Err(error) => {
-                        let _ = neighbour_store.record_failure(
-                            &authenticated_peer_id,
-                            unix_now(),
-                            &error,
-                        );
-                        Err(error)
+                    let message: PeerWireMessage = serde_json::from_value(first)
+                        .map_err(|error| format!("invalid join-verification frame: {error}"))?;
+                    let challenge = match message {
+                        PeerWireMessage::JoinVerificationChallenge(challenge) => challenge,
+                        _ => return Err("unexpected first peer message".into()),
+                    };
+                    crate::join_verification::respond_on_channel(
+                        tls, challenge, &local_peer_id, &local_signer, &crypto_registry, unix_now(),
+                    )
+                    .await
+                } else {
+                    let challenge: ai_core::peer::PeerChallenge = serde_json::from_value(first)
+                        .map_err(|error| format!("invalid peer challenge frame: {error}"))?;
+                    let channel = respond_peer_handshake_with_challenge(
+                        tls,
+                        challenge,
+                        &local_peer_id,
+                        &local_signer,
+                        &peer_store,
+                        &crypto_registry,
+                        unix_now(),
+                    )
+                    .await?;
+                    let authenticated_peer_id = channel.peer_id().to_string();
+                    match handle_inbound_route_exchange(
+                        channel,
+                        peer_store,
+                        route_store,
+                        membership_store,
+                        crypto_registry,
+                        &local_peer_id,
+                        local_signer,
+                        neighbour_store.clone(),
+                        sessions,
+                        client_config,
+                        coordinator,
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            neighbour_store.record_success(&authenticated_peer_id, unix_now())?;
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let _ = neighbour_store.record_failure(
+                                &authenticated_peer_id,
+                                unix_now(),
+                                &error,
+                            );
+                            Err(error)
+                        }
                     }
                 }
             }
