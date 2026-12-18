@@ -1,11 +1,12 @@
 //! Authenticated route exchange over hybrid TLS peer channels.
 
 use crate::{
-    peer_sessions::PeerSessions,
     membership_store::{
+        MAX_MEMBERSHIP_CANDIDATES_PER_BATCH, MEMBERSHIP_GOSSIP_PROTOCOL_VERSION,
         MembershipCandidateAdvertisement, MembershipGossipAck, MembershipGossipRequest,
-        MembershipStore, MEMBERSHIP_GOSSIP_PROTOCOL_VERSION, MAX_MEMBERSHIP_CANDIDATES_PER_BATCH,
+        MembershipStore,
     },
+    peer_sessions::PeerSessions,
     peer_store::PeerStore,
     peer_transport::{
         AuthenticatedPeerChannel, connect_and_authenticate_peer, read_peer_frame,
