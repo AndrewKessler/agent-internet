@@ -619,4 +619,88 @@ mod tests {
         store.apply_announcement(&second_route, now).unwrap();
         assert_eq!(store.candidates("weather.lookup", now).unwrap().len(), 2);
     }
+    fn approved_peer(key: &SigningKey, peer_id: &str, max_imported_routes: u32) -> PeerRecord {
+        PeerRecord {
+            peer_id: peer_id.into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: hex::encode(key.verifying_key().to_bytes()),
+            endpoint: format!("https://{peer_id}.example.test"),
+            status: PeerStatus::Approved,
+            permissions: ai_core::peer::PeerPermissions::default(),
+            max_imported_routes,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn authenticated_import_checks_advertiser_and_per_peer_quota() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("federated-routes.sqlite3");
+        let now = 1_800_000_000;
+        let origin_key = SigningKey::from_bytes(&[171u8; 32]);
+        let other_key = SigningKey::from_bytes(&[172u8; 32]);
+        let peer = approved_peer(&origin_key, "node-a", 1);
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        let store = RouteStore::open(&path).unwrap();
+
+        let first = SignedRouteEnvelope::from_origin(announcement(&origin_key, 101, 1, now))
+            .unwrap();
+        assert_eq!(
+            store
+                .apply_envelope(&first, &peer, "node-b", &registry, now)
+                .unwrap(),
+            RouteUpdate::Inserted
+        );
+
+        let refreshed =
+            SignedRouteEnvelope::from_origin(announcement(&origin_key, 101, 2, now)).unwrap();
+        assert_eq!(
+            store
+                .apply_envelope(&refreshed, &peer, "node-b", &registry, now)
+                .unwrap(),
+            RouteUpdate::Updated
+        );
+
+        let second =
+            SignedRouteEnvelope::from_origin(announcement(&origin_key, 102, 1, now)).unwrap();
+        assert!(
+            store
+                .apply_envelope(&second, &peer, "node-b", &registry, now)
+                .unwrap_err()
+                .contains("quota")
+        );
+
+        let forwarded_by_other = first
+            .append_hop("node-c", &other_key)
+            .unwrap();
+        assert!(
+            store
+                .apply_envelope(&forwarded_by_other, &peer, "node-b", &registry, now)
+                .unwrap_err()
+                .contains("immediate advertiser")
+        );
+    }
+
+    #[test]
+    fn imported_routes_are_invalidated_when_the_advertising_peer_is_removed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("federated-routes.sqlite3");
+        let now = 1_800_000_000;
+        let origin_key = SigningKey::from_bytes(&[173u8; 32]);
+        let peer = approved_peer(&origin_key, "node-a", 10);
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        let store = RouteStore::open(&path).unwrap();
+        let envelope =
+            SignedRouteEnvelope::from_origin(announcement(&origin_key, 103, 1, now)).unwrap();
+
+        store
+            .apply_envelope(&envelope, &peer, "node-b", &registry, now)
+            .unwrap();
+        assert_eq!(store.candidates("weather.lookup", now).unwrap().len(), 1);
+        assert_eq!(store.invalidate_peer_routes("node-a").unwrap(), 1);
+        assert!(store.candidates("weather.lookup", now).unwrap().is_empty());
+        assert_eq!(store.retained_route_count().unwrap(), 1);
+    }
+
 }
