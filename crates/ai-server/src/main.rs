@@ -31,7 +31,7 @@ use uuid::Uuid;
 struct AppState {
     db: Arc<Mutex<Connection>>,
     peer_store: Arc<peer_store::PeerStore>,
-    _route_store: Arc<route_store::RouteStore>,
+    route_store: Arc<route_store::RouteStore>,
     peer_sessions: Arc<peer_sessions::PeerSessions>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     local_signer: Option<Arc<PeerSigningKey>>,
@@ -93,7 +93,7 @@ impl AppState {
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             peer_store: Arc::new(peer_store),
-            _route_store: Arc::new(route_store),
+            route_store: Arc::new(route_store),
             peer_sessions: Arc::new(peer_sessions::PeerSessions::new()),
             crypto_registry: Arc::new(crypto_registry),
             local_signer: local_signer.map(Arc::new),
@@ -741,6 +741,10 @@ async fn set_peer_status(
         state
             .peer_sessions
             .revoke_peer_sessions(&peer_id)
+            .map_err(internal_error)?;
+        state
+            .route_store
+            .invalidate_peer_routes(&peer_id)
             .map_err(internal_error)?;
     }
     Ok(Json(updated))
