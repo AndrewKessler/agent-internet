@@ -1,5 +1,5 @@
-use ed25519_dalek::SigningKey;
 use crate::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
+use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
@@ -49,7 +49,9 @@ pub struct PeerRecord {
     pub updated_at: i64,
 }
 
-fn default_signature_algorithm() -> String { "ed25519".into() }
+fn default_signature_algorithm() -> String {
+    "ed25519".into()
+}
 
 impl PeerRecord {
     pub fn validate(&self) -> Result<(), String> {
@@ -266,10 +268,7 @@ impl PeerChallenge {
 }
 
 impl PeerProof {
-    pub fn sign_with(
-        challenge: &PeerChallenge,
-        key: &PeerSigningKey,
-    ) -> Result<Self, String> {
+    pub fn sign_with(challenge: &PeerChallenge, key: &PeerSigningKey) -> Result<Self, String> {
         let public_key = key.public_key_hex()?;
         let mut proof = Self {
             challenge_id: challenge.challenge_id,
@@ -306,11 +305,7 @@ impl PeerProof {
     /// Compatibility helper for callers using the original Ed25519 key type.
     pub fn sign(challenge: &PeerChallenge, key: &SigningKey) -> Result<Self, String> {
         let registry = PeerCryptoRegistry::with_ed25519();
-        let signer = PeerSigningKey::from_secret(
-            &registry,
-            "ed25519",
-            key.to_bytes().to_vec(),
-        )?;
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", key.to_bytes().to_vec())?;
         Self::sign_with(challenge, &signer)
     }
 }
@@ -344,7 +339,8 @@ impl PeerAuthenticator {
         if challenger_id.trim().is_empty() || challenger_id.len() > 128 {
             return Err("challenger_id must contain 1 to 128 characters".into());
         }
-        self.pending.retain(|_, challenge| challenge.expires_at > now);
+        self.pending
+            .retain(|_, challenge| challenge.expires_at > now);
         if self.pending.len() >= MAX_PENDING_PEER_CHALLENGES {
             return Err("too many pending peer challenges".into());
         }
@@ -365,7 +361,8 @@ impl PeerAuthenticator {
         };
         let bytes = challenge.signing_bytes()?;
         challenge.challenger_signature = challenger_signer.sign_hex(&bytes)?;
-        self.pending.insert(challenge.challenge_id, challenge.clone());
+        self.pending
+            .insert(challenge.challenge_id, challenge.clone());
         Ok(challenge)
     }
 
@@ -411,7 +408,9 @@ impl PeerAuthenticator {
         if proof.public_key != peer.public_key
             || proof.signature_algorithm != peer.signature_algorithm
         {
-            return Err("peer proof key or algorithm does not match the configured identity".into());
+            return Err(
+                "peer proof key or algorithm does not match the configured identity".into(),
+            );
         }
         if proof.challenge_id != challenge.challenge_id
             || proof.challenger_id != challenge.challenger_id
@@ -556,8 +555,13 @@ mod tests {
             .unwrap();
         let wrong_proof = PeerProof::sign(&challenge, &attacker_key).unwrap();
         assert!(
-            auth.verify_response(&wrong_proof, &approved, &PeerCryptoRegistry::with_ed25519(), 2_001)
-                .is_err()
+            auth.verify_response(
+                &wrong_proof,
+                &approved,
+                &PeerCryptoRegistry::with_ed25519(),
+                2_001
+            )
+            .is_err()
         );
 
         let challenge = auth
@@ -565,9 +569,14 @@ mod tests {
             .unwrap();
         let proof = PeerProof::sign(&challenge, &peer_key).unwrap();
         assert!(
-            auth.verify_response(&proof, &approved, &PeerCryptoRegistry::with_ed25519(), 3_061)
-                .unwrap_err()
-                .contains("expired")
+            auth.verify_response(
+                &proof,
+                &approved,
+                &PeerCryptoRegistry::with_ed25519(),
+                3_061
+            )
+            .unwrap_err()
+            .contains("expired")
         );
 
         let pending = peer(&peer_key, PeerStatus::Pending);
@@ -588,8 +597,13 @@ mod tests {
         challenge.challenger_id = "node-attacker".into();
         let proof = PeerProof::sign(&challenge, &peer_key).unwrap();
         assert!(
-            auth.verify_response(&proof, &approved, &PeerCryptoRegistry::with_ed25519(), 5_001)
-                .is_err()
+            auth.verify_response(
+                &proof,
+                &approved,
+                &PeerCryptoRegistry::with_ed25519(),
+                5_001
+            )
+            .is_err()
         );
     }
 }
