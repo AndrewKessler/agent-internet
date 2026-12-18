@@ -589,6 +589,7 @@ async fn query_neighbour(
                 &sessions,
                 &crypto_registry,
                 client_config,
+                unix_now_secs(),
             )
             .await?;
             write_peer_frame(
