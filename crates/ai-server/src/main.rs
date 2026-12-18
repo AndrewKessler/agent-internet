@@ -2,6 +2,7 @@ mod peer_sessions;
 mod peer_store;
 mod peer_transport;
 mod route_store;
+mod route_exchange;
 
 use ai_core::HealthResponse;
 use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
@@ -802,6 +803,75 @@ async fn main() {
         crypto_registry,
     )
     .expect("Failed to open registry database");
+
+    if let Ok(bind_address) = env::var("PEER_TLS_BIND_ADDR") {
+        let local_peer_id = state
+            .node_id
+            .clone()
+            .expect("NODE_ID is required when PEER_TLS_BIND_ADDR is configured");
+        let local_signer = state
+            .local_signer
+            .clone()
+            .expect("NODE_PRIVATE_KEY_PATH is required when PEER_TLS_BIND_ADDR is configured");
+        let certificate_path = env::var("PEER_TLS_CERT_PATH")
+            .expect("PEER_TLS_CERT_PATH is required when PEER_TLS_BIND_ADDR is configured");
+        let private_key_path = env::var("PEER_TLS_KEY_PATH")
+            .expect("PEER_TLS_KEY_PATH is required when PEER_TLS_BIND_ADDR is configured");
+        let bind_address: SocketAddr = bind_address
+            .parse()
+            .expect("PEER_TLS_BIND_ADDR must be a socket address");
+        let server_config = peer_transport::load_server_config(
+            FsPath::new(&certificate_path),
+            FsPath::new(&private_key_path),
+        )
+        .expect("Could not load hybrid peer TLS server configuration");
+        let peer_store = state.peer_store.clone();
+        let route_store = state.route_store.clone();
+        let crypto_registry = state.crypto_registry.clone();
+        tokio::spawn(async move {
+            if let Err(error) = route_exchange::run_peer_listener(
+                bind_address,
+                server_config,
+                local_peer_id,
+                local_signer,
+                peer_store,
+                route_store,
+                crypto_registry,
+            )
+            .await
+            {
+                eprintln!("Peer TLS listener stopped: {error}");
+            }
+        });
+    }
+
+    if let Ok(trust_roots_path) = env::var("PEER_TLS_TRUST_ROOTS_PATH") {
+        let local_peer_id = state
+            .node_id
+            .clone()
+            .expect("NODE_ID is required when outbound peer sync is configured");
+        let local_signer = state
+            .local_signer
+            .clone()
+            .expect("NODE_PRIVATE_KEY_PATH is required when outbound peer sync is configured");
+        let client_config = peer_transport::load_client_config(FsPath::new(&trust_roots_path))
+            .expect("Could not load peer TLS trust roots");
+        let sync_interval = env::var("PEER_SYNC_INTERVAL_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(route_exchange::DEFAULT_SYNC_INTERVAL_SECS);
+        tokio::spawn(route_exchange::run_peer_sync_loop(
+            local_peer_id,
+            local_signer,
+            state.peer_sessions.clone(),
+            state.peer_store.clone(),
+            state.route_store.clone(),
+            state.crypto_registry.clone(),
+            client_config,
+            sync_interval,
+        ));
+    }
+
     let application = app(state);
     let port = env::var("PORT")
         .ok()
