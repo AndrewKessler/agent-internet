@@ -37,7 +37,10 @@ impl RouteStore {
             let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        if !columns.iter().any(|column| column == "origin_signature_algorithm") {
+        if !columns
+            .iter()
+            .any(|column| column == "origin_signature_algorithm")
+        {
             db.execute(
                 "ALTER TABLE route_state ADD COLUMN origin_signature_algorithm TEXT NOT NULL DEFAULT 'ed25519'",
                 [],
