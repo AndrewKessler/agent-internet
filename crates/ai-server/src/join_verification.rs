@@ -282,3 +282,145 @@ pub async fn verify_candidate(
     };
     proof.verify(&challenge, candidate, registry, &binding, now)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ai_core::peer_crypto::PeerSigningKey;
+    use ed25519_dalek::SigningKey;
+    use rustls::{RootCertStore, pki_types::{CertificateDer, PrivateKeyDer}};
+    use tokio::{net::TcpListener, time::Duration};
+    use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+    fn signer(registry: &PeerCryptoRegistry, seed: u8) -> PeerSigningKey {
+        PeerSigningKey::from_secret(registry, "ed25519", vec![seed; 32]).unwrap()
+    }
+
+    fn candidate(peer_id: &str, key: &PeerSigningKey) -> MembershipCandidateAdvertisement {
+        MembershipCandidateAdvertisement {
+            peer_id: peer_id.into(),
+            signature_algorithm: key.algorithm().into(),
+            public_key: key.public_key_hex().unwrap(),
+            endpoint: "https://candidate.example.test:9443".into(),
+        }
+    }
+
+    #[test]
+    fn proof_of_possession_matches_candidate_and_tls_channel_binding() {
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let challenger = signer(&registry, 31);
+        let candidate_signer = signer(&registry, 32);
+        let candidate = candidate("node-b", &candidate_signer);
+        let challenge =
+            JoinVerificationChallenge::issue("node-a", &challenger, "node-b", 1_000).unwrap();
+        let exporter = [0x5a; 32];
+        let proof = JoinVerificationProof::respond(
+            &challenge, "node-b", &candidate_signer, &registry, &exporter, 1_001,
+        )
+        .unwrap();
+
+        proof.verify(&challenge, &candidate, &registry, &exporter, 1_002).unwrap();
+        assert!(proof.verify(&challenge, &candidate, &registry, &[0x5b; 32], 1_002).is_err());
+        assert!(proof.verify(&challenge, &candidate, &registry, &exporter, challenge.expires_at).is_err());
+    }
+
+    #[test]
+    fn proof_rejects_wrong_candidate_key_and_identity() {
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let challenger = signer(&registry, 33);
+        let actual_signer = signer(&registry, 34);
+        let substituted_signer = signer(&registry, 35);
+        let challenge =
+            JoinVerificationChallenge::issue("node-a", &challenger, "node-b", 2_000).unwrap();
+        let exporter = [0x61; 32];
+        let proof = JoinVerificationProof::respond(
+            &challenge, "node-b", &actual_signer, &registry, &exporter, 2_001,
+        )
+        .unwrap();
+        assert!(proof.verify(
+            &challenge, &candidate("node-b", &substituted_signer), &registry, &exporter, 2_002,
+        ).is_err());
+        assert!(JoinVerificationProof::respond(
+            &challenge, "node-c", &actual_signer, &registry, &exporter, 2_001,
+        ).is_err());
+    }
+
+    #[test]
+    fn expired_and_tampered_challenges_are_rejected() {
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let challenger = signer(&registry, 36);
+        let candidate_signer = signer(&registry, 37);
+        let challenge =
+            JoinVerificationChallenge::issue("node-a", &challenger, "node-b", 3_000).unwrap();
+        assert!(challenge.verify_at(&registry, challenge.expires_at).is_err());
+        let mut tampered = challenge.clone();
+        tampered.target_peer_id = "node-c".into();
+        assert!(tampered.verify_at(&registry, 3_001).is_err());
+        assert!(JoinVerificationProof::respond(
+            &challenge, "node-b", &candidate_signer, &registry, &[0x71; 32], challenge.expires_at,
+        ).is_err());
+    }
+
+    #[tokio::test]
+    async fn operator_verification_uses_live_hybrid_tls_and_returns_only_proof() {
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let certificate = certified.cert.der().clone();
+        let key = PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
+        let server_config = rustls::ServerConfig::builder_with_provider(
+            crate::peer_transport::hybrid_crypto_provider(),
+        )
+        .with_protocol_versions(&[&rustls::version::TLS13]).unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate.clone()], key).unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(certificate).unwrap();
+        let client_config = rustls::ClientConfig::builder_with_provider(
+            crate::peer_transport::hybrid_crypto_provider(),
+        )
+        .with_protocol_versions(&[&rustls::version::TLS13]).unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let registry = Arc::new(PeerCryptoRegistry::with_ed25519());
+        let challenger = Arc::new(signer(&registry, 41));
+        let candidate_signer = Arc::new(signer(&registry, 42));
+        let candidate = MembershipCandidateAdvertisement {
+            peer_id: "node-b".into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: candidate_signer.public_key_hex().unwrap(),
+            endpoint: format!("https://localhost:{port}"),
+        };
+
+        let server_registry = registry.clone();
+        let server_signer = candidate_signer.clone();
+        let acceptor = TlsAcceptor::from(Arc::new(server_config));
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(socket).await.unwrap();
+            let message: PeerWireMessage = read_peer_frame(&mut tls).await.unwrap();
+            let challenge = match message {
+                PeerWireMessage::JoinVerificationChallenge(challenge) => challenge,
+                _ => panic!("expected join verification challenge"),
+            };
+            respond_on_channel(
+                tls, challenge, "node-b", &server_signer, &server_registry, unix_now(),
+            ).await.unwrap();
+        });
+
+        let client = Arc::new(client_config);
+        verify_candidate(
+            &candidate, "node-a", &challenger, &registry, client, unix_now(),
+        ).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
+    }
+
+    fn unix_now() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+    }
+}
