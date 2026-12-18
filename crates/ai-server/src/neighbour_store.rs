@@ -187,7 +187,9 @@ impl NeighbourStore {
             .filter(|peer| {
                 peer.status == PeerStatus::Approved
                     && peer.peer_id != local_peer_id
-                    && (peer.permissions.import_routes || peer.permissions.export_routes)
+                    && (peer.permissions.import_routes
+                        || peer.permissions.export_routes
+                        || peer.permissions.membership_gossip)
             })
             .map(|peer| peer.peer_id.clone())
             .collect();
