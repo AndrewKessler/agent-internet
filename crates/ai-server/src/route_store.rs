@@ -36,8 +36,7 @@ impl RouteStore {
              );
              CREATE INDEX IF NOT EXISTS route_state_service_active
                  ON route_state(service_name, withdrawn, expires_at);
-             CREATE INDEX IF NOT EXISTS route_state_learned_from_active
-                 ON route_state(learned_from, withdrawn, expires_at);",
+",
         )?;
         let columns = {
             let mut statement = db.prepare("PRAGMA table_info(route_state)")?;
@@ -72,6 +71,11 @@ impl RouteStore {
         }
         db.execute(
             "UPDATE route_state SET learned_from = origin_id WHERE learned_from = ''",
+            [],
+        )?;
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS route_state_learned_from_active
+             ON route_state(learned_from, withdrawn, expires_at)",
             [],
         )?;
         Ok(Self { db: Mutex::new(db) })
