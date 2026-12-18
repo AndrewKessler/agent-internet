@@ -585,7 +585,10 @@ async fn issue_peer_challenge(
         .map_err(internal_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "peer not found"))?;
     let signer = state.local_signer.as_deref().ok_or_else(|| {
-        error(StatusCode::SERVICE_UNAVAILABLE, "NODE_PRIVATE_KEY_PATH must be configured")
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_PRIVATE_KEY_PATH must be configured",
+        )
     })?;
     state
         .peer_sessions
@@ -625,7 +628,12 @@ async fn respond_to_peer_challenge(
         .peer_store
         .get(&challenge.challenger_id)
         .map_err(internal_error)?
-        .ok_or_else(|| error(StatusCode::NOT_FOUND, "challenge issuer is not a configured peer"))?;
+        .ok_or_else(|| {
+            error(
+                StatusCode::NOT_FOUND,
+                "challenge issuer is not a configured peer",
+            )
+        })?;
     ai_core::peer::PeerAuthenticator::respond_to_challenge(
         &challenge,
         local_id,
@@ -739,18 +747,15 @@ async fn main() {
     }
     let node_id = env::var("NODE_ID").ok();
     let crypto_registry = PeerCryptoRegistry::with_ed25519();
-    let local_signer = env::var("NODE_PRIVATE_KEY_PATH")
-        .ok()
-        .map(|path| {
-            let algorithm = env::var("NODE_SIGNATURE_ALGORITHM")
-                .unwrap_or_else(|_| "ed25519".into());
-            let secret_hex = std::fs::read_to_string(path)
-                .expect("Failed to read NODE_PRIVATE_KEY_PATH");
-            let secret = hex::decode(secret_hex.trim())
-                .expect("Node private key file must contain hexadecimal key material");
-            PeerSigningKey::from_secret(&crypto_registry, &algorithm, secret)
-                .expect("Configured node signature algorithm/key is unsupported or invalid")
-        });
+    let local_signer = env::var("NODE_PRIVATE_KEY_PATH").ok().map(|path| {
+        let algorithm = env::var("NODE_SIGNATURE_ALGORITHM").unwrap_or_else(|_| "ed25519".into());
+        let secret_hex =
+            std::fs::read_to_string(path).expect("Failed to read NODE_PRIVATE_KEY_PATH");
+        let secret = hex::decode(secret_hex.trim())
+            .expect("Node private key file must contain hexadecimal key material");
+        PeerSigningKey::from_secret(&crypto_registry, &algorithm, secret)
+            .expect("Configured node signature algorithm/key is unsupported or invalid")
+    });
     let state = AppState::open_with_peer_crypto(
         FsPath::new(&database_path),
         admin_token,
