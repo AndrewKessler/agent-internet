@@ -1007,17 +1007,16 @@ mod network_tests {
         let c_task = tokio::spawn(async move {
             let (socket, _) = listener_c.accept().await.unwrap();
             let tls = tls_acceptor(c_server_config).accept(socket).await.unwrap();
-            let channel =
-                respond_peer_handshake(
-                    tls,
-                    "node-c",
-                    &c_signer,
-                    &c_peer_store,
-                    &c_registry,
-                    unix_now_secs(),
-                )
-                    .await
-                    .unwrap();
+            let channel = respond_peer_handshake(
+                tls,
+                "node-c",
+                &c_signer,
+                &c_peer_store,
+                &c_registry,
+                unix_now_secs(),
+            )
+            .await
+            .unwrap();
             handle_inbound_route_exchange(
                 channel,
                 c_peer_store,
@@ -1046,17 +1045,16 @@ mod network_tests {
         let b_task = tokio::spawn(async move {
             let (socket, _) = listener_b.accept().await.unwrap();
             let tls = tls_acceptor(b_server_config).accept(socket).await.unwrap();
-            let channel =
-                respond_peer_handshake(
-                    tls,
-                    "node-b",
-                    &b_signer,
-                    &b_peer_store,
-                    &b_registry,
-                    unix_now_secs(),
-                )
-                    .await
-                    .unwrap();
+            let channel = respond_peer_handshake(
+                tls,
+                "node-b",
+                &b_signer,
+                &b_peer_store,
+                &b_registry,
+                unix_now_secs(),
+            )
+            .await
+            .unwrap();
             handle_inbound_route_exchange(
                 channel,
                 b_peer_store,
