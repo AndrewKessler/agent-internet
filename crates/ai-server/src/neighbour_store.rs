@@ -412,7 +412,12 @@ mod tests {
         assert!(!store.get("node-a").unwrap().unwrap().active);
 
         let suspended = vec![peer("node-a", PeerStatus::Suspended)];
-        assert!(store.refresh(&suspended, "node-local", 102).unwrap().is_empty());
+        assert!(
+            store
+                .refresh(&suspended, "node-local", 102)
+                .unwrap()
+                .is_empty()
+        );
         assert!(!store.get("node-a").unwrap().unwrap().active);
     }
 
