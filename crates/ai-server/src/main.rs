@@ -1,4 +1,5 @@
 mod peer_sessions;
+mod peer_transport;
 mod peer_store;
 mod route_store;
 
