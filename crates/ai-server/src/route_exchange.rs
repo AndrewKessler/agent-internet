@@ -17,7 +17,11 @@ use ai_core::{
 };
 use rustls::ServerConfig;
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    net::SocketAddr,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpListener,
@@ -91,10 +95,15 @@ pub fn build_export_batch(
         if envelope.announcement.announcement.origin_id == local_peer_id {
             if envelope.announcement.announcement.origin_public_key
                 != local_signer.public_key_hex()?
-                || envelope.announcement.announcement.origin_signature_algorithm
+                || envelope
+                    .announcement
+                    .announcement
+                    .origin_signature_algorithm
                     != local_signer.algorithm()
             {
-                return Err("locally originated route does not match the configured node key".into());
+                return Err(
+                    "locally originated route does not match the configured node key".into(),
+                );
             }
             announcements.push(envelope);
         } else {
@@ -302,9 +311,10 @@ pub async fn run_peer_sync_loop(
                 continue;
             }
         };
-        for peer in peers.into_iter().filter(|peer| {
-            peer.status == PeerStatus::Approved && peer.permissions.export_routes
-        }) {
+        for peer in peers
+            .into_iter()
+            .filter(|peer| peer.status == PeerStatus::Approved && peer.permissions.export_routes)
+        {
             let result = sync_with_peer(
                 &peer,
                 &local_peer_id,
