@@ -43,6 +43,7 @@ struct AppState {
     route_store: Arc<route_store::RouteStore>,
     neighbour_store: Arc<neighbour_store::NeighbourStore>,
     federated_coordinator: Arc<federated_resolution::FederatedResolveCoordinator>,
+    peer_client_config: Option<Arc<rustls::ClientConfig>>,
     peer_sessions: Arc<peer_sessions::PeerSessions>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     local_signer: Option<Arc<PeerSigningKey>>,
@@ -110,6 +111,7 @@ impl AppState {
             federated_coordinator: Arc::new(
                 federated_resolution::FederatedResolveCoordinator::new(),
             ),
+            peer_client_config: None,
             peer_sessions: Arc::new(peer_sessions::PeerSessions::new()),
             crypto_registry: Arc::new(crypto_registry),
             local_signer: local_signer.map(Arc::new),
@@ -508,6 +510,7 @@ struct CreateLocalRouteRequest {
 #[derive(Debug, Deserialize)]
 struct RouteResolveQuery {
     service_name: String,
+    max_results: Option<usize>,
 }
 
 fn empty_json_object() -> Value {
@@ -904,6 +907,56 @@ async fn resolve_routes(
         .map_err(internal_error)
 }
 
+async fn resolve_routes_federated(
+    State(state): State<AppState>,
+    Query(query): Query<RouteResolveQuery>,
+) -> Result<Json<ai_core::federated_resolution::FederatedResolveResponse>, (StatusCode, Json<ErrorResponse>)> {
+    if query.service_name.trim().is_empty() || query.service_name.len() > 253 {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "service_name must contain 1 to 253 characters",
+        ));
+    }
+    let local_peer_id = state
+        .node_id
+        .as_deref()
+        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "federated resolution requires NODE_ID"))?;
+    let local_signer = state
+        .local_signer
+        .clone()
+        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "federated resolution requires NODE_PRIVATE_KEY_PATH"))?;
+    let client_config = state
+        .peer_client_config
+        .clone()
+        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "federated resolution requires PEER_TLS_TRUST_ROOTS_PATH"))?;
+
+    crate::federated_peer::resolve_from_origin(
+        query.service_name,
+        query.max_results.unwrap_or(ai_core::federated_resolution::MAX_FEDERATED_RESOLVE_RESULTS),
+        local_peer_id,
+        local_signer,
+        state.peer_store,
+        state.route_store,
+        state.neighbour_store,
+        state.peer_sessions,
+        state.crypto_registry,
+        client_config,
+        state.federated_coordinator,
+    )
+    .await
+    .map(Json)
+    .map_err(|message| {
+        let status = if message.contains("expired") || message.contains("deadline") {
+            StatusCode::GATEWAY_TIMEOUT
+        } else if message.contains("capacity") || message.contains("waiter limit") {
+            StatusCode::TOO_MANY_REQUESTS
+        } else {
+            StatusCode::BAD_GATEWAY
+        };
+        error(status, message)
+    })
+}
+
 async fn set_peer_status(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -954,6 +1007,7 @@ fn app(state: AppState) -> Router {
         .route("/v1/resolve", get(resolve_by_name))
         .route("/v1/discover", get(discover))
         .route("/v1/routes/resolve", get(resolve_routes))
+        .route("/v1/routes/resolve/federated", get(resolve_routes_federated))
         .route("/v1/admin/routes", post(create_local_route))
         .route(
             "/v1/admin/routes/{route_id}/withdraw",
@@ -996,7 +1050,7 @@ async fn main() {
         PeerSigningKey::from_secret(&crypto_registry, &algorithm, secret)
             .expect("Configured node signature algorithm/key is unsupported or invalid")
     });
-    let state = AppState::open_with_peer_crypto(
+    let mut state = AppState::open_with_peer_crypto(
         FsPath::new(&database_path),
         admin_token,
         node_id,
@@ -1009,6 +1063,7 @@ async fn main() {
         peer_transport::load_client_config(FsPath::new(&path))
             .expect("Could not load peer TLS trust roots")
     });
+    state.peer_client_config = peer_client_config.clone();
 
     if let Ok(bind_address) = env::var("PEER_TLS_BIND_ADDR") {
         let local_peer_id = state
