@@ -1,5 +1,5 @@
-mod federated_resolution;
 mod federated_peer;
+mod federated_resolution;
 mod neighbour_store;
 mod peer_sessions;
 mod peer_store;
@@ -107,7 +107,9 @@ impl AppState {
             peer_store: Arc::new(peer_store),
             route_store: Arc::new(route_store),
             neighbour_store: Arc::new(neighbour_store),
-            federated_coordinator: Arc::new(federated_resolution::FederatedResolveCoordinator::new()),
+            federated_coordinator: Arc::new(
+                federated_resolution::FederatedResolveCoordinator::new(),
+            ),
             peer_sessions: Arc::new(peer_sessions::PeerSessions::new()),
             crypto_registry: Arc::new(crypto_registry),
             local_signer: local_signer.map(Arc::new),
@@ -1003,12 +1005,10 @@ async fn main() {
     )
     .expect("Failed to open registry database");
 
-    let peer_client_config = env::var("PEER_TLS_TRUST_ROOTS_PATH")
-        .ok()
-        .map(|path| {
-            peer_transport::load_client_config(FsPath::new(&path))
-                .expect("Could not load peer TLS trust roots")
-        });
+    let peer_client_config = env::var("PEER_TLS_TRUST_ROOTS_PATH").ok().map(|path| {
+        peer_transport::load_client_config(FsPath::new(&path))
+            .expect("Could not load peer TLS trust roots")
+    });
 
     if let Ok(bind_address) = env::var("PEER_TLS_BIND_ADDR") {
         let local_peer_id = state
