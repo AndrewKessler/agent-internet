@@ -224,6 +224,10 @@ mod tests {
             PeerCryptoRegistry::with_builtin_providers().algorithms(),
             vec!["ed25519", "ml-dsa-65"]
         );
+        let pq_only = PeerCryptoRegistry::with_algorithms(&["ml-dsa-65"]).unwrap();
+        assert_eq!(pq_only.algorithms(), vec!["ml-dsa-65"]);
+        assert!(pq_only.provider("ed25519").is_err());
+        assert!(PeerCryptoRegistry::with_algorithms(&["unknown"]).is_err());
     }
 
     #[test]
