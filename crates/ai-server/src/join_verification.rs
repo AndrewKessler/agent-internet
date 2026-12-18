@@ -289,9 +289,9 @@ mod tests {
     use super::*;
     use ai_core::peer_crypto::PeerSigningKey;
     use ed25519_dalek::SigningKey;
-    use rustls::{RootCertStore, pki_types::{CertificateDer, PrivateKeyDer}};
+    use rustls::{RootCertStore, pki_types::PrivateKeyDer};
     use tokio::{net::TcpListener, time::Duration};
-    use tokio_rustls::{TlsAcceptor, TlsConnector};
+    use tokio_rustls::TlsAcceptor;
 
     fn signer(registry: &PeerCryptoRegistry, seed: u8) -> PeerSigningKey {
         PeerSigningKey::from_secret(registry, "ed25519", vec![seed; 32]).unwrap()
