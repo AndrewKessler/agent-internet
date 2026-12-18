@@ -732,7 +732,7 @@ mod network_tests {
     }
 
     fn test_tls_configs() -> (Arc<ServerConfig>, Arc<ClientConfig>) {
-        let certified = generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let certified = generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
         let certificate = certified.cert.der().clone();
         let private_key = PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
 
@@ -771,7 +771,7 @@ mod network_tests {
         let peer_b = peer_record(
             "node-b",
             &signer_b,
-            format!("https://localhost:{}", peer_address.port()),
+            format!("https://127.0.0.1:{}", peer_address.port()),
         );
         let peer_a = peer_record("node-a", &signer_a, "https://localhost:1".into());
 
