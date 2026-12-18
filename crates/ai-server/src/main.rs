@@ -6,12 +6,12 @@ mod route_store;
 
 use ai_core::HealthResponse;
 use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
+use ai_core::registry::{
+    RegistryEntry, Revocation, ServiceRecord, SignedRevocation, SignedServiceRecord,
+};
 use ai_core::routing::{
     MAX_ROUTE_TTL_SECS, RouteAnnouncement, RouteWithdrawal, SignedRouteAnnouncement,
     SignedRouteWithdrawal,
-};
-use ai_core::registry::{
-    RegistryEntry, Revocation, ServiceRecord, SignedRevocation, SignedServiceRecord,
 };
 use axum::{
     Json, Router,
@@ -759,8 +759,12 @@ async fn create_local_route(
             "NODE_PRIVATE_KEY_PATH must be configured before publishing local routes",
         )
     })?;
-    let endpoint = Url::parse(&request.endpoint)
-        .map_err(|_| error(StatusCode::BAD_REQUEST, "route endpoint must be a valid HTTPS URL"))?;
+    let endpoint = Url::parse(&request.endpoint).map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "route endpoint must be a valid HTTPS URL",
+        )
+    })?;
     if endpoint.scheme() != "https" || endpoint.host_str().is_none() {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -865,7 +869,10 @@ async fn resolve_routes(
     Query(query): Query<RouteResolveQuery>,
 ) -> Result<Json<Vec<SignedRouteAnnouncement>>, (StatusCode, Json<ErrorResponse>)> {
     if query.service_name.trim().is_empty() {
-        return Err(error(StatusCode::BAD_REQUEST, "service_name must not be empty"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "service_name must not be empty",
+        ));
     }
     state
         .route_store
@@ -921,7 +928,10 @@ fn app(state: AppState) -> Router {
         .route("/v1/discover", get(discover))
         .route("/v1/routes/resolve", get(resolve_routes))
         .route("/v1/admin/routes", post(create_local_route))
-        .route("/v1/admin/routes/{route_id}/withdraw", post(withdraw_local_route))
+        .route(
+            "/v1/admin/routes/{route_id}/withdraw",
+            post(withdraw_local_route),
+        )
         .route("/v1/admin/peers", get(list_peers).post(create_peer))
         .route("/v1/admin/peers/{peer_id}/status", put(set_peer_status))
         .route("/v1/peer/session/challenge", post(issue_peer_challenge))
@@ -1149,8 +1159,7 @@ mod tests {
         let path = directory.path().join("local-routes.sqlite3");
         let token = "local-route-admin-token-with-more-than-32-characters";
         let registry = PeerCryptoRegistry::with_ed25519();
-        let signer =
-            PeerSigningKey::from_secret(&registry, "ed25519", vec![0x61; 32]).unwrap();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x61; 32]).unwrap();
         let state = AppState::open_with_peer_crypto(
             &path,
             Some(token.into()),
@@ -1193,17 +1202,13 @@ mod tests {
         let (status, withdrawn) = send_bearer(
             router.clone(),
             "POST",
-            format!(
-                "/v1/admin/routes/{}/withdraw",
-                signed.announcement.route_id
-            ),
+            format!("/v1/admin/routes/{}/withdraw", signed.announcement.route_id),
             token,
             None,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let signed_withdrawal: SignedRouteWithdrawal =
-            serde_json::from_value(withdrawn).unwrap();
+        let signed_withdrawal: SignedRouteWithdrawal = serde_json::from_value(withdrawn).unwrap();
         signed_withdrawal.verify().unwrap();
 
         let (status, resolved) = send(
