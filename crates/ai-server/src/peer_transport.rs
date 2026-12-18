@@ -265,6 +265,26 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let challenge: PeerChallenge = read_frame(&mut stream).await?;
+    respond_peer_handshake_with_challenge(
+        stream, challenge, local_peer_id, local_signer, peer_store, crypto_registry, now,
+    )
+    .await
+}
+
+/// Complete the established-peer handshake after its first frame has already
+/// been decoded by the listener's protocol discriminator.
+pub async fn respond_peer_handshake_with_challenge<S>(
+    mut stream: tokio_rustls::server::TlsStream<S>,
+    challenge: PeerChallenge,
+    local_peer_id: &str,
+    local_signer: &PeerSigningKey,
+    peer_store: &PeerStore,
+    crypto_registry: &PeerCryptoRegistry,
+    now: i64,
+) -> Result<AuthenticatedPeerChannel<tokio_rustls::server::TlsStream<S>>, String>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let challenger = peer_store
         .get(&challenge.challenger_id)?
         .ok_or_else(|| "challenge issuer is not a configured peer".to_string())?;
