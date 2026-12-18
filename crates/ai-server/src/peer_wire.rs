@@ -1,6 +1,9 @@
 //! Versioned, explicitly tagged messages carried by authenticated peer channels.
 
-use crate::route_exchange::{RouteExchangeAck, RouteExchangeBatch};
+use crate::{
+    membership_store::{MembershipGossipAck, MembershipGossipRequest},
+    route_exchange::{RouteExchangeAck, RouteExchangeBatch},
+};
 
 use ai_core::federated_resolution::{FederatedResolveRequest, FederatedResolveResponse};
 use serde::{Deserialize, Serialize};
@@ -14,6 +17,8 @@ pub enum PeerWireMessage {
     RouteSyncResponse(RouteExchangeAck),
     FederatedResolveRequest(FederatedResolveRequest),
     FederatedResolveResponse(FederatedResolveResponse),
+    MembershipGossipRequest(MembershipGossipRequest),
+    MembershipGossipResponse(MembershipGossipAck),
 }
 
 #[cfg(test)]
@@ -43,6 +48,24 @@ mod tests {
         });
         let value = serde_json::to_value(&response).unwrap();
         assert_eq!(value["message_type"], "route_sync_response");
+    }
+
+    #[test]
+    fn membership_gossip_messages_have_explicit_discriminators() {
+        let request = PeerWireMessage::MembershipGossipRequest(MembershipGossipRequest {
+            protocol_version: crate::membership_store::MEMBERSHIP_GOSSIP_PROTOCOL_VERSION,
+            candidates: Vec::new(),
+        });
+        let value = serde_json::to_value(request).unwrap();
+        assert_eq!(value["message_type"], "membership_gossip_request");
+
+        let response = PeerWireMessage::MembershipGossipResponse(MembershipGossipAck {
+            protocol_version: crate::membership_store::MEMBERSHIP_GOSSIP_PROTOCOL_VERSION,
+            accepted: 0,
+            rejected: Vec::new(),
+        });
+        let value = serde_json::to_value(response).unwrap();
+        assert_eq!(value["message_type"], "membership_gossip_response");
     }
 
     #[test]
