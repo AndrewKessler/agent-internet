@@ -540,6 +540,10 @@ async fn create_peer(
     };
     peer.validate()
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    state
+        .crypto_registry
+        .provider(&peer.signature_algorithm)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     let endpoint = Url::parse(&peer.endpoint).map_err(|_| {
         error(
             StatusCode::BAD_REQUEST,
