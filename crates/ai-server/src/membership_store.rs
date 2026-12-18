@@ -175,7 +175,9 @@ impl MembershipStore {
             }
         } else {
             let count: i64 = transaction
-                .query_row("SELECT COUNT(*) FROM membership_candidates", [], |row| row.get(0))
+                .query_row("SELECT COUNT(*) FROM membership_candidates", [], |row| {
+                    row.get(0)
+                })
                 .map_err(|error| error.to_string())?;
             if count as usize >= MAX_STORED_MEMBERSHIP_CANDIDATES {
                 return Err("membership candidate store is full".into());
@@ -229,12 +231,9 @@ mod tests {
 
     fn candidate(peer_id: &str, seed: u8) -> MembershipCandidateAdvertisement {
         let registry = PeerCryptoRegistry::with_ed25519();
-        let signer = ai_core::peer_crypto::PeerSigningKey::from_secret(
-            &registry,
-            "ed25519",
-            vec![seed; 32],
-        )
-        .unwrap();
+        let signer =
+            ai_core::peer_crypto::PeerSigningKey::from_secret(&registry, "ed25519", vec![seed; 32])
+                .unwrap();
         MembershipCandidateAdvertisement {
             peer_id: peer_id.into(),
             signature_algorithm: "ed25519".into(),
@@ -257,7 +256,12 @@ mod tests {
         assert_eq!(records[0].advertised_by, "approved-b");
         assert_eq!(records[0].received_at, 100);
         assert_eq!(records[0].expires_at, 100 + MEMBERSHIP_CANDIDATE_TTL_SECS);
-        assert!(store.list(100 + MEMBERSHIP_CANDIDATE_TTL_SECS).unwrap().is_empty());
+        assert!(
+            store
+                .list(100 + MEMBERSHIP_CANDIDATE_TTL_SECS)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -265,9 +269,15 @@ mod tests {
         let directory = tempdir().unwrap();
         let store = MembershipStore::open(&directory.path().join("membership.sqlite3")).unwrap();
         let registry = PeerCryptoRegistry::with_ed25519();
-        store.record(&candidate("candidate-d", 72), "approved-b", 100, &registry).unwrap();
-        assert!(store.record(&candidate("candidate-d", 73), "approved-c", 101, &registry)
-            .unwrap_err().contains("conflicts"));
+        store
+            .record(&candidate("candidate-d", 72), "approved-b", 100, &registry)
+            .unwrap();
+        assert!(
+            store
+                .record(&candidate("candidate-d", 73), "approved-c", 101, &registry)
+                .unwrap_err()
+                .contains("conflicts")
+        );
         let mut bad = candidate("candidate-e", 74);
         bad.endpoint = "http://candidate-e.example.test".into();
         assert!(store.record(&bad, "approved-b", 100, &registry).is_err());
