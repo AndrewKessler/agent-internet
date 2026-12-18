@@ -96,6 +96,8 @@ sudo tee /etc/agent-internet/agent-internet.env >/dev/null <<'EOF'
 HOST=127.0.0.1
 PORT=3001
 DATABASE_PATH=/var/lib/agent-internet/registry.sqlite3
+# Generate a unique value with: openssl rand -hex 32
+ADMIN_TOKEN=REPLACE_WITH_A_UNIQUE_64_CHARACTER_HEX_SECRET
 EOF
 sudo chown root:root /etc/agent-internet/agent-internet.env
 sudo chmod 0600 /etc/agent-internet/agent-internet.env
@@ -202,6 +204,48 @@ Expected listener arrangement:
 - Nginx: public TCP 80/443.
 - Agent Internet: `127.0.0.1:3001`.
 - No public listener on TCP 3001.
+
+## Operator peer management (M3)
+
+The M3 peer-management API is protected by a dedicated bearer token. It is separate from public service registration and is not enabled unless `ADMIN_TOKEN` is configured.
+
+Before enabling these endpoints, replace the placeholder in the root-only environment file with a unique secret generated on the server:
+
+```bash
+openssl rand -hex 32
+sudo nano /etc/agent-internet/agent-internet.env
+sudo chmod 0600 /etc/agent-internet/agent-internet.env
+sudo chown root:root /etc/agent-internet/agent-internet.env
+sudo systemctl restart agent-internet
+```
+
+Never commit or paste the token into source control, shell history, issue trackers, or logs. Use HTTPS for remote administration and restrict access to the operator endpoints at the network or reverse-proxy layer where practical.
+
+Authenticated endpoints:
+
+- `GET /v1/admin/peers` — list configured peers.
+- `POST /v1/admin/peers` — register a peer; new peers always enter the pending state.
+- `PUT /v1/admin/peers/{peer_id}/status` — approve, suspend, or revoke a peer.
+
+Send the token as `Authorization: Bearer <ADMIN_TOKEN>`. Missing or incorrect tokens are rejected. If `ADMIN_TOKEN` is not configured, these endpoints return service unavailable. A peer's public key cannot be changed through ordinary peer updates, and a revoked peer cannot be reactivated.
+
+Example request body for peer registration:
+
+```json
+{
+  "peer_id": "node-b",
+  "public_key": "<64-character-ed25519-public-key-hex>",
+  "endpoint": "https://node-b.example.net",
+  "max_imported_routes": 500,
+  "permissions": {
+    "import_routes": true,
+    "export_routes": true,
+    "membership_gossip": false
+  }
+}
+```
+
+This is an initial single-token operator control, not multi-user administration or a full access-control system. Protect the secret as a root-only credential and rotate it by updating the environment file and restarting the service. Do not deploy this M3 branch to the existing VPS until the full milestone has been reviewed and explicitly approved.
 
 ## 9. Public registration model
 
