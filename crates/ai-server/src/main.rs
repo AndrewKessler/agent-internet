@@ -566,7 +566,7 @@ struct NetworkNeighbourCounts {
     configured: usize,
     active: usize,
     inactive: usize,
-    with_recent_failures: usize,
+    with_recorded_failures: usize,
     max_active: usize,
 }
 
