@@ -601,33 +601,71 @@ async fn verify_membership_candidate(
 ) -> Result<(StatusCode, Json<ai_core::peer::PeerRecord>), (StatusCode, Json<ErrorResponse>)> {
     authorize_operator(&state, &headers)?;
     let local_id = state.node_id.as_deref().ok_or_else(|| {
-        error(StatusCode::SERVICE_UNAVAILABLE, "NODE_ID must be configured for join verification")
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_ID must be configured for join verification",
+        )
     })?;
     let signer = state.local_signer.as_deref().ok_or_else(|| {
-        error(StatusCode::SERVICE_UNAVAILABLE, "NODE_PRIVATE_KEY_PATH must be configured for join verification")
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_PRIVATE_KEY_PATH must be configured for join verification",
+        )
     })?;
     let client_config = state.peer_client_config.clone().ok_or_else(|| {
-        error(StatusCode::SERVICE_UNAVAILABLE, "PEER_TLS_TRUST_ROOTS_PATH must be configured for join verification")
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PEER_TLS_TRUST_ROOTS_PATH must be configured for join verification",
+        )
     })?;
-    if state.peer_store.get(&peer_id).map_err(internal_error)?.is_some() {
-        return Err(error(StatusCode::CONFLICT, "peer identity is already configured"));
+    if state
+        .peer_store
+        .get(&peer_id)
+        .map_err(internal_error)?
+        .is_some()
+    {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "peer identity is already configured",
+        ));
     }
-    let candidate = state.membership_store.list(now()).map_err(internal_error)?
+    let candidate = state
+        .membership_store
+        .list(now())
+        .map_err(internal_error)?
         .into_iter()
         .find(|record| record.candidate.peer_id == peer_id)
         .map(|record| record.candidate)
-        .ok_or_else(|| error(StatusCode::NOT_FOUND, "unexpired membership candidate not found"))?;
+        .ok_or_else(|| {
+            error(
+                StatusCode::NOT_FOUND,
+                "unexpired membership candidate not found",
+            )
+        })?;
 
     join_verification::verify_candidate(
-        &candidate, local_id, signer, &state.crypto_registry, client_config, now(),
+        &candidate,
+        local_id,
+        signer,
+        &state.crypto_registry,
+        client_config,
+        now(),
     )
     .await
     .map_err(|message| error(StatusCode::BAD_GATEWAY, message))?;
 
     // Recheck after network I/O so a concurrent operator action cannot be
     // overwritten by the verification result.
-    if state.peer_store.get(&peer_id).map_err(internal_error)?.is_some() {
-        return Err(error(StatusCode::CONFLICT, "peer identity was configured during verification"));
+    if state
+        .peer_store
+        .get(&peer_id)
+        .map_err(internal_error)?
+        .is_some()
+    {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "peer identity was configured during verification",
+        ));
     }
     let timestamp = now();
     let peer = ai_core::peer::PeerRecord {
@@ -641,7 +679,9 @@ async fn verify_membership_candidate(
         created_at: timestamp,
         updated_at: timestamp,
     };
-    state.peer_store.insert(&peer)
+    state
+        .peer_store
+        .insert(&peer)
         .map_err(|message| error(StatusCode::CONFLICT, message))?;
     Ok((StatusCode::CREATED, Json(peer)))
 }
