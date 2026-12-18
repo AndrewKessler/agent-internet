@@ -44,7 +44,10 @@ impl RouteStore {
         if route.sequence > i64::MAX as u64 {
             return Err("route sequence exceeds the supported storage range".into());
         }
-        let mut db = self.db.lock().map_err(|_| "route database lock poisoned".to_string())?;
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| "route database lock poisoned".to_string())?;
         let transaction = db.transaction().map_err(|error| error.to_string())?;
         let current: Option<(String, String, i64)> = transaction
             .query_row(
@@ -150,7 +153,10 @@ impl RouteStore {
         service_name: &str,
         now: i64,
     ) -> Result<Vec<SignedRouteAnnouncement>, String> {
-        let db = self.db.lock().map_err(|_| "route database lock poisoned".to_string())?;
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "route database lock poisoned".to_string())?;
         let mut statement = db
             .prepare(
                 "SELECT payload FROM route_state
@@ -183,11 +189,18 @@ impl RouteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ai_core::routing::{RouteAnnouncement, RouteWithdrawal, SignedRouteAnnouncement, SignedRouteWithdrawal};
+    use ai_core::routing::{
+        RouteAnnouncement, RouteWithdrawal, SignedRouteAnnouncement, SignedRouteWithdrawal,
+    };
     use ed25519_dalek::SigningKey;
     use serde_json::json;
 
-    fn announcement(key: &SigningKey, route_id: u128, sequence: u64, now: i64) -> SignedRouteAnnouncement {
+    fn announcement(
+        key: &SigningKey,
+        route_id: u128,
+        sequence: u64,
+        now: i64,
+    ) -> SignedRouteAnnouncement {
         let route = RouteAnnouncement {
             route_id: Uuid::from_u128(route_id),
             service_name: "weather.lookup".into(),
@@ -203,7 +216,12 @@ mod tests {
         SignedRouteAnnouncement::sign(route, key).unwrap()
     }
 
-    fn withdrawal(key: &SigningKey, route_id: u128, sequence: u64, now: i64) -> SignedRouteWithdrawal {
+    fn withdrawal(
+        key: &SigningKey,
+        route_id: u128,
+        sequence: u64,
+        now: i64,
+    ) -> SignedRouteWithdrawal {
         let value = RouteWithdrawal {
             route_id: Uuid::from_u128(route_id),
             service_name: "weather.lookup".into(),
@@ -224,18 +242,31 @@ mod tests {
         {
             let store = RouteStore::open(&path).unwrap();
             assert_eq!(
-                store.apply_announcement(&announcement(&key, 1, 1, now), now).unwrap(),
+                store
+                    .apply_announcement(&announcement(&key, 1, 1, now), now)
+                    .unwrap(),
                 RouteUpdate::Inserted
             );
             assert_eq!(store.candidates("weather.lookup", now).unwrap().len(), 1);
             assert_eq!(
-                store.apply_announcement(&announcement(&key, 1, 2, now), now).unwrap(),
+                store
+                    .apply_announcement(&announcement(&key, 1, 2, now), now)
+                    .unwrap(),
                 RouteUpdate::Updated
             );
         }
         let reopened = RouteStore::open(&path).unwrap();
-        assert_eq!(reopened.candidates("weather.lookup", now).unwrap()[0].announcement.sequence, 2);
-        assert!(reopened.apply_announcement(&announcement(&key, 1, 1, now), now).is_err());
+        assert_eq!(
+            reopened.candidates("weather.lookup", now).unwrap()[0]
+                .announcement
+                .sequence,
+            2
+        );
+        assert!(
+            reopened
+                .apply_announcement(&announcement(&key, 1, 1, now), now)
+                .is_err()
+        );
     }
 
     #[test]
@@ -246,17 +277,30 @@ mod tests {
         let key = SigningKey::from_bytes(&[132u8; 32]);
         {
             let store = RouteStore::open(&path).unwrap();
-            store.apply_announcement(&announcement(&key, 2, 1, now), now).unwrap();
+            store
+                .apply_announcement(&announcement(&key, 2, 1, now), now)
+                .unwrap();
             assert_eq!(
-                store.apply_withdrawal(&withdrawal(&key, 2, 2, now), now).unwrap(),
+                store
+                    .apply_withdrawal(&withdrawal(&key, 2, 2, now), now)
+                    .unwrap(),
                 RouteUpdate::Withdrawn
             );
             assert!(store.candidates("weather.lookup", now).unwrap().is_empty());
         }
         let reopened = RouteStore::open(&path).unwrap();
         assert_eq!(reopened.retained_route_count().unwrap(), 1);
-        assert!(reopened.apply_announcement(&announcement(&key, 2, 1, now), now).is_err());
-        assert!(reopened.candidates("weather.lookup", now).unwrap().is_empty());
+        assert!(
+            reopened
+                .apply_announcement(&announcement(&key, 2, 1, now), now)
+                .is_err()
+        );
+        assert!(
+            reopened
+                .candidates("weather.lookup", now)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -267,7 +311,9 @@ mod tests {
         let first = SigningKey::from_bytes(&[133u8; 32]);
         let second = SigningKey::from_bytes(&[134u8; 32]);
         let store = RouteStore::open(&path).unwrap();
-        store.apply_announcement(&announcement(&first, 3, 1, now), now).unwrap();
+        store
+            .apply_announcement(&announcement(&first, 3, 1, now), now)
+            .unwrap();
         let mut second_route = announcement(&second, 4, 1, now);
         second_route.announcement.origin_id = "node-b".into();
         // Re-sign after changing the signed origin identity.
