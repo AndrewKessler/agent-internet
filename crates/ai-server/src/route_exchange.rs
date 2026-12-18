@@ -712,6 +712,71 @@ mod tests {
     }
 
     #[test]
+    fn membership_gossip_records_candidates_without_trusting_them() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("membership-node.sqlite3");
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let advertiser_key = SigningKey::from_bytes(&[201u8; 32]);
+        let mut advertiser = peer_record(&advertiser_key, "node-a");
+        advertiser.permissions.membership_gossip = true;
+        let peer_store = PeerStore::open(&database).unwrap();
+        peer_store.insert(&advertiser).unwrap();
+        let membership_store = MembershipStore::open(&database).unwrap();
+        let candidate_key = SigningKey::from_bytes(&[202u8; 32]);
+        let request = MembershipGossipRequest {
+            protocol_version: MEMBERSHIP_GOSSIP_PROTOCOL_VERSION,
+            candidates: vec![MembershipCandidateAdvertisement {
+                peer_id: "node-c".into(),
+                signature_algorithm: "ed25519".into(),
+                public_key: hex::encode(candidate_key.verifying_key().to_bytes()),
+                endpoint: "https://node-c.example.test:9443".into(),
+            }],
+        };
+
+        let ack = apply_membership_gossip(
+            "node-a",
+            &request,
+            &peer_store,
+            &membership_store,
+            &registry,
+            "node-b",
+            1_800_000_000,
+        )
+        .unwrap();
+        assert_eq!(ack.accepted, 1);
+        assert!(ack.rejected.is_empty());
+        assert!(peer_store.get("node-c").unwrap().is_none());
+        assert_eq!(membership_store.list(1_800_000_000).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn membership_gossip_requires_explicit_peer_permission() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("membership-denied.sqlite3");
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let advertiser_key = SigningKey::from_bytes(&[203u8; 32]);
+        let advertiser = peer_record(&advertiser_key, "node-a");
+        let peer_store = PeerStore::open(&database).unwrap();
+        peer_store.insert(&advertiser).unwrap();
+        let membership_store = MembershipStore::open(&database).unwrap();
+        let request = MembershipGossipRequest {
+            protocol_version: MEMBERSHIP_GOSSIP_PROTOCOL_VERSION,
+            candidates: Vec::new(),
+        };
+        assert!(apply_membership_gossip(
+            "node-a",
+            &request,
+            &peer_store,
+            &membership_store,
+            &registry,
+            "node-b",
+            1_800_000_000,
+        )
+        .unwrap_err()
+        .contains("not approved for membership gossip"));
+    }
+
+    #[test]
     fn inbound_batch_checks_peer_and_imports_signed_envelopes() {
         let directory = tempdir().unwrap();
         let database = directory.path().join("node-b.sqlite3");
