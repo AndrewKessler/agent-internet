@@ -932,14 +932,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn peer_session_api_authenticates_proof_and_rechecks_approval() {
+    async fn peer_session_handshake_mutually_authenticates_both_nodes() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("registry.sqlite3");
-        let state = AppState::open_with_identity(&path, None, Some("node-a".into())).unwrap();
-        let key = SigningKey::from_bytes(&[161u8; 32]);
-        let peer = ai_core::peer::PeerRecord {
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let key_a = SigningKey::from_bytes(&[160u8; 32]);
+        let key_b = SigningKey::from_bytes(&[161u8; 32]);
+        let signer_a = PeerSigningKey::from_secret(
+            &registry,
+            "ed25519",
+            key_a.to_bytes().to_vec(),
+        )
+        .unwrap();
+        let signer_b = PeerSigningKey::from_secret(
+            &registry,
+            "ed25519",
+            key_b.to_bytes().to_vec(),
+        )
+        .unwrap();
+
+        let state_a = AppState::open_with_peer_crypto(
+            &directory.path().join("node-a.sqlite3"),
+            None,
+            Some("node-a".into()),
+            Some(signer_a),
+            registry.clone(),
+        )
+        .unwrap();
+        let state_b = AppState::open_with_peer_crypto(
+            &directory.path().join("node-b.sqlite3"),
+            None,
+            Some("node-b".into()),
+            Some(signer_b),
+            registry,
+        )
+        .unwrap();
+
+        let peer_b = ai_core::peer::PeerRecord {
             peer_id: "node-b".into(),
-            public_key: hex::encode(key.verifying_key().to_bytes()),
+            signature_algorithm: "ed25519".into(),
+            public_key: hex::encode(key_b.verifying_key().to_bytes()),
             endpoint: "https://node-b.example.test".into(),
             status: ai_core::peer::PeerStatus::Approved,
             permissions: Default::default(),
@@ -947,11 +978,24 @@ mod tests {
             created_at: now(),
             updated_at: now(),
         };
-        state.peer_store.insert(&peer).unwrap();
-        let router = app(state.clone());
+        let peer_a = ai_core::peer::PeerRecord {
+            peer_id: "node-a".into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: hex::encode(key_a.verifying_key().to_bytes()),
+            endpoint: "https://node-a.example.test".into(),
+            status: ai_core::peer::PeerStatus::Approved,
+            permissions: Default::default(),
+            max_imported_routes: 100,
+            created_at: now(),
+            updated_at: now(),
+        };
+        state_a.peer_store.insert(&peer_b).unwrap();
+        state_b.peer_store.insert(&peer_a).unwrap();
 
+        // A signs a challenge addressed to B. B verifies A's signature against
+        // its own approved peer record, then signs the response with B's key.
         let (status, challenge_value) = send(
-            router.clone(),
+            app(state_a.clone()),
             "POST",
             "/v1/peer/session/challenge".into(),
             Some(serde_json::json!({"peer_id":"node-b"})),
@@ -960,21 +1004,32 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let challenge: ai_core::peer::PeerChallenge =
             serde_json::from_value(challenge_value).unwrap();
-        let proof = ai_core::peer::PeerProof::sign(&challenge, &key).unwrap();
 
+        let (status, proof_value) = send(
+            app(state_b),
+            "POST",
+            "/v1/peer/session/respond".into(),
+            Some(serde_json::to_value(&challenge).unwrap()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let proof: ai_core::peer::PeerProof = serde_json::from_value(proof_value).unwrap();
+
+        // A verifies B's proof against its approved peer record and creates
+        // a session. Both identities have now been authenticated.
         let (status, credential) = send(
-            router.clone(),
+            app(state_a.clone()),
             "POST",
             "/v1/peer/session/verify".into(),
             Some(serde_json::to_value(&proof).unwrap()),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let token = credential["token"].as_str().unwrap().to_string();
         assert_eq!(credential["peer_id"], "node-b");
+        let token = credential["token"].as_str().unwrap().to_string();
 
         let (status, session) = send_bearer(
-            router.clone(),
+            app(state_a.clone()),
             "GET",
             "/v1/peer/session".into(),
             &token,
@@ -985,7 +1040,7 @@ mod tests {
         assert_eq!(session["peer_id"], "node-b");
 
         let (status, _) = send(
-            router,
+            app(state_a.clone()),
             "POST",
             "/v1/peer/session/verify".into(),
             Some(serde_json::to_value(&proof).unwrap()),
@@ -993,12 +1048,18 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-        state
+        state_a
             .peer_store
             .set_status("node-b", ai_core::peer::PeerStatus::Suspended, now())
             .unwrap();
-        let (status, _) =
-            send_bearer(app(state), "GET", "/v1/peer/session".into(), &token, None).await;
+        let (status, _) = send_bearer(
+            app(state_a),
+            "GET",
+            "/v1/peer/session".into(),
+            &token,
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
