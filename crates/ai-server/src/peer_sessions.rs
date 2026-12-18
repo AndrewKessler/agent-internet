@@ -42,6 +42,7 @@ impl PeerSessions {
     pub fn issue_challenge(
         &self,
         local_peer_id: &str,
+        local_signer: &PeerSigningKey,
         peer: &PeerRecord,
         now: i64,
     ) -> Result<PeerChallenge, String> {
@@ -51,13 +52,14 @@ impl PeerSessions {
         self.authenticator
             .lock()
             .map_err(|_| "peer authenticator lock poisoned".to_string())?
-            .issue_challenge(local_peer_id, peer, now)
+            .issue_challenge(local_peer_id, local_signer, peer, now)
     }
 
     pub fn complete(
         &self,
         proof: &PeerProof,
         peer: &PeerRecord,
+        registry: &PeerCryptoRegistry,
         now: i64,
     ) -> Result<PeerSessionCredential, String> {
         if peer.status != PeerStatus::Approved {
@@ -66,7 +68,7 @@ impl PeerSessions {
         self.authenticator
             .lock()
             .map_err(|_| "peer authenticator lock poisoned".to_string())?
-            .verify_response(proof, peer, now)?;
+            .verify_response(proof, peer, registry, now)?;
 
         let mut sessions = self
             .sessions
@@ -152,6 +154,7 @@ mod tests {
     fn peer(key: &SigningKey) -> PeerRecord {
         PeerRecord {
             peer_id: "node-b".into(),
+            signature_algorithm: "ed25519".into(),
             public_key: hex::encode(key.verifying_key().to_bytes()),
             endpoint: "https://node-b.example.test".into(),
             status: PeerStatus::Approved,
@@ -167,9 +170,11 @@ mod tests {
         let key = SigningKey::from_bytes(&[151u8; 32]);
         let peer = peer(&key);
         let sessions = PeerSessions::new();
-        let challenge = sessions.issue_challenge("node-a", &peer, 2_000).unwrap();
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", [150u8; 32].to_vec()).unwrap();
+        let challenge = sessions.issue_challenge("node-a", &signer, &peer, 2_000).unwrap();
         let proof = PeerProof::sign(&challenge, &key).unwrap();
-        let credential = sessions.complete(&proof, &peer, 2_001).unwrap();
+        let credential = sessions.complete(&proof, &peer, &registry, 2_001).unwrap();
 
         assert_eq!(credential.peer_id, "node-b");
         assert_eq!(credential.expires_at, 2_001 + PEER_SESSION_TTL_SECS);
@@ -196,9 +201,11 @@ mod tests {
         let key = SigningKey::from_bytes(&[152u8; 32]);
         let peer = peer(&key);
         let sessions = PeerSessions::new();
-        let challenge = sessions.issue_challenge("node-a", &peer, 3_000).unwrap();
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", [150u8; 32].to_vec()).unwrap();
+        let challenge = sessions.issue_challenge("node-a", &signer, &peer, 3_000).unwrap();
         let proof = PeerProof::sign(&challenge, &key).unwrap();
-        let credential = sessions.complete(&proof, &peer, 3_001).unwrap();
+        let credential = sessions.complete(&proof, &peer, &registry, 3_001).unwrap();
 
         sessions.revoke_peer_sessions("node-b").unwrap();
         assert!(
