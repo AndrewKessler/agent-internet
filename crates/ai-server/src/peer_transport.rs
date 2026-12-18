@@ -106,17 +106,11 @@ pub fn exporter_context(
 /// Both peers obtain the same output for the same directed peer identities.
 /// The returned bytes are keying material: callers must not log or expose them.
 pub trait TlsExporter {
-    fn derive_exporter(
-        &mut self,
-        context: &[u8],
-    ) -> Result<[u8; TLS_EXPORTER_LEN], String>;
+    fn derive_exporter(&mut self, context: &[u8]) -> Result<[u8; TLS_EXPORTER_LEN], String>;
 }
 
 impl<S> TlsExporter for tokio_rustls::client::TlsStream<S> {
-    fn derive_exporter(
-        &self,
-        context: &[u8],
-    ) -> Result<[u8; TLS_EXPORTER_LEN], String> {
+    fn derive_exporter(&mut self, context: &[u8]) -> Result<[u8; TLS_EXPORTER_LEN], String> {
         let (_, connection) = self.get_mut();
         let exporter = connection
             .exporter()
@@ -134,7 +128,7 @@ impl<S> TlsExporter for tokio_rustls::server::TlsStream<S> {
         &self,
         context: &[u8],
     ) -> Result<[u8; TLS_EXPORTER_LEN], String> {
-        let (_, connection) = self.get_ref();
+        let (_, connection) = self.get_mut();
         let exporter = connection
             .exporter()
             .map_err(|error| format!("TLS exporter unavailable: {error}"))?;
@@ -243,10 +237,13 @@ pub async fn connect_and_authenticate_peer(
         .ok_or_else(|| "peer endpoint hostname is missing".to_string())?
         .to_string();
     let port = endpoint.port().unwrap_or(443);
-    let tcp = timeout(Duration::from_secs(10), TcpStream::connect((host.as_str(), port)))
-        .await
-        .map_err(|_| "peer TCP connection timed out".to_string())?
-        .map_err(|error| format!("peer TCP connection failed: {error}"))?;
+    let tcp = timeout(
+        Duration::from_secs(10),
+        TcpStream::connect((host.as_str(), port)),
+    )
+    .await
+    .map_err(|_| "peer TCP connection timed out".to_string())?
+    .map_err(|error| format!("peer TCP connection failed: {error}"))?;
     let server_name = ServerName::try_from(host)
         .map_err(|_| "peer endpoint hostname is invalid for TLS".to_string())?;
     let connector = tls_connector(client_config);
