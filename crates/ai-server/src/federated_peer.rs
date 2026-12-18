@@ -347,6 +347,12 @@ async fn resolve_inbound_request(
     {
         return Err("federated resolve requester is not an active neighbour".into());
     }
+    if !coordinator
+        .allow_peer_request(authenticated_peer_id, now_ms)
+        .map_err(coordinator_error)?
+    {
+        return Err("federated resolve rate limit exceeded".into());
+    }
 
     match coordinator
         .begin(request.clone(), now_ms)
