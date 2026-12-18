@@ -1,4 +1,5 @@
 use ai_core::peer::{PeerAuthenticator, PeerChallenge, PeerProof, PeerRecord, PeerStatus};
+use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
 use std::{collections::HashMap, sync::Mutex};
 
 pub const PEER_SESSION_TTL_SECS: i64 = 300;
