@@ -46,7 +46,7 @@ impl RouteStore {
         }
         let mut db = self.db.lock().map_err(|_| "route database lock poisoned".to_string())?;
         let transaction = db.transaction().map_err(|error| error.to_string())?;
-        let current: Option<(String, i64)> = transaction
+        let current: Option<(String, String, i64)> = transaction
             .query_row(
                 "SELECT service_name, origin_public_key, sequence FROM route_state
                  WHERE route_id = ?1 AND origin_id = ?2",
@@ -57,7 +57,10 @@ impl RouteStore {
             .map_err(|error| error.to_string())?;
 
         let update = match current {
-            Some((public_key, sequence)) => {
+            Some((service_name, public_key, sequence)) => {
+                if service_name != route.service_name {
+                    return Err("route ID cannot be reused for a different service".into());
+                }
                 if public_key != route.origin_public_key {
                     return Err("route origin signing key cannot change".into());
                 }
