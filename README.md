@@ -131,7 +131,7 @@ Approved neighbours can exchange bounded peer-discovery hints when the local `me
 
 ## M4.3 verified peer join
 
-An operator can initiate a first-contact proof-of-possession check for an unexpired M4.2 candidate using `POST /v1/admin/membership/candidates/{peer_id}/verify`. The exchange uses the existing hybrid-only TLS transport and an algorithm-agile signed challenge bound to the live TLS exporter. A successful proof creates a `pending` peer record only; it does not approve the peer, create a session, activate a neighbour or automatically grant route-exchange permissions. Explicit operator approval remains required. See [M4.3 verified peer join](docs/m4.3-verified-peer-join.md).
+An operator can initiate a first-contact proof-of-possession check for an unexpired M4.2 candidate using `POST /v1/admin/membership/candidates/{peer_id}/verify`. The exchange uses the existing hybrid-only TLS transport and an algorithm-agile signed challenge bound to the live TLS exporter. A successful proof creates a `pending` peer record with all permissions disabled; it does not approve the peer, create a session or activate a neighbour. Operators configure only the required permissions before explicit approval. See [M4.3 verified peer join](docs/m4.3-verified-peer-join.md).
 
 ## M3 federated routing
 
