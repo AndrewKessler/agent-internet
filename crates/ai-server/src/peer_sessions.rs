@@ -1,8 +1,5 @@
 use ai_core::peer::{PeerAuthenticator, PeerChallenge, PeerProof, PeerRecord, PeerStatus};
-use std::{
-    collections::HashMap,
-    sync::Mutex,
-};
+use std::{collections::HashMap, sync::Mutex};
 
 pub const PEER_SESSION_TTL_SECS: i64 = 300;
 pub const MAX_ACTIVE_PEER_SESSIONS: usize = 1_024;
@@ -178,10 +175,19 @@ mod tests {
         assert_eq!(credential.expires_at, 2_001 + PEER_SESSION_TTL_SECS);
         assert_eq!(sessions.active_count(), 1);
         assert_eq!(
-            sessions.authenticate(&credential.token, 2_002).unwrap().unwrap().peer_id,
+            sessions
+                .authenticate(&credential.token, 2_002)
+                .unwrap()
+                .unwrap()
+                .peer_id,
             "node-b"
         );
-        assert!(sessions.authenticate(&credential.token, credential.expires_at).unwrap().is_none());
+        assert!(
+            sessions
+                .authenticate(&credential.token, credential.expires_at)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(sessions.active_count(), 0);
     }
 
@@ -195,6 +201,11 @@ mod tests {
         let credential = sessions.complete(&proof, &peer, 3_001).unwrap();
 
         sessions.revoke_peer_sessions("node-b").unwrap();
-        assert!(sessions.authenticate(&credential.token, 3_002).unwrap().is_none());
+        assert!(
+            sessions
+                .authenticate(&credential.token, 3_002)
+                .unwrap()
+                .is_none()
+        );
     }
 }
