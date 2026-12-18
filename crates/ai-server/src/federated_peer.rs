@@ -152,7 +152,7 @@ async fn execute_request(
 ) -> Result<FederatedResolveResponse, String> {
     let now_secs = unix_now_secs();
     let forwarded = request.enter_node(local_peer_id, unix_now_ms())?;
-    let mut partial = false;
+    let mut partial = forwarded.remaining_hops == 0;
     let mut neighbour_errors = Vec::new();
 
     // A route learned from the requester is not reflected straight back to it.
