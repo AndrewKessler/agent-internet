@@ -401,21 +401,19 @@ mod tests {
     }
 
     #[test]
-    fn successful_contact_does_not_reactivate_an_operator_deactivated_peer() {
+    fn successful_contact_does_not_reactivate_a_suspended_peer() {
         let directory = tempdir().unwrap();
-        let store = NeighbourStore::open(&directory.path().join("deactivated.sqlite3")).unwrap();
-        let peers = vec![peer("node-a", PeerStatus::Approved)];
-        store.refresh(&peers, "node-local", 100).unwrap();
+        let store = NeighbourStore::open(&directory.path().join("suspended.sqlite3")).unwrap();
+        let approved = vec![peer("node-a", PeerStatus::Approved)];
+        store.refresh(&approved, "node-local", 100).unwrap();
         store.deactivate("node-a").unwrap();
 
         assert!(!store.record_success("node-a", 101).unwrap());
         assert!(!store.get("node-a").unwrap().unwrap().active);
-        assert!(
-            store
-                .refresh(&peers, "node-local", 102)
-                .unwrap()
-                .contains(&"node-a".into())
-        );
+
+        let suspended = vec![peer("node-a", PeerStatus::Suspended)];
+        assert!(store.refresh(&suspended, "node-local", 102).unwrap().is_empty());
+        assert!(!store.get("node-a").unwrap().unwrap().active);
     }
 
     #[test]
