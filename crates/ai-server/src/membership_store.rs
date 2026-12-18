@@ -60,6 +60,24 @@ pub struct MembershipCandidateRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MembershipGossipRequest {
+    pub protocol_version: u16,
+    pub candidates: Vec<MembershipCandidateAdvertisement>,
+}
+
+impl MembershipGossipRequest {
+    pub fn validate_bounds(&self) -> Result<(), String> {
+        if self.protocol_version != MEMBERSHIP_GOSSIP_PROTOCOL_VERSION {
+            return Err("unsupported membership-gossip protocol version".into());
+        }
+        if self.candidates.len() > MAX_MEMBERSHIP_CANDIDATES_PER_BATCH {
+            return Err("membership-gossip batch exceeds the candidate limit".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RejectedMembershipCandidate {
     pub index: usize,
     pub reason: String,
