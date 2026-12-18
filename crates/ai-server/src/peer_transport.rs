@@ -373,9 +373,7 @@ mod tests {
             initiate_peer_handshake(
                 client_tls, "node-a", &key_a, &peer_b, &sessions, &registry, 10,
             ),
-            respond_peer_handshake(
-                server_tls, "node-b", &key_b, &peer_store, &registry, 10,
-            )
+            respond_peer_handshake(server_tls, "node-b", &key_b, &peer_store, &registry, 10,)
         );
         let initiator = initiator.unwrap();
         let responder = responder.unwrap();
