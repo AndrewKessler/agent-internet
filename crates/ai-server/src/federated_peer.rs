@@ -1,9 +1,7 @@
 //! Bounded recursive federated route resolution over authenticated peer channels.
 
 use crate::{
-    federated_resolution::{
-        BeginResult, CoordinatorError, FederatedResolveCoordinator, WaitError,
-    },
+    federated_resolution::{BeginResult, CoordinatorError, FederatedResolveCoordinator, WaitError},
     neighbour_store::NeighbourStore,
     peer_sessions::PeerSessions,
     peer_store::PeerStore,
@@ -15,8 +13,8 @@ use crate::{
 };
 use ai_core::{
     federated_resolution::{
-        FederatedResolveRequest, FederatedResolveResponse, NeighbourResolveError,
-        MAX_FEDERATED_RESOLVE_ERRORS, MAX_FEDERATED_RESOLVE_FANOUT,
+        FederatedResolveRequest, FederatedResolveResponse, MAX_FEDERATED_RESOLVE_ERRORS,
+        MAX_FEDERATED_RESOLVE_FANOUT, NeighbourResolveError,
     },
     peer::{PeerRecord, PeerStatus},
     peer_crypto::{PeerCryptoRegistry, PeerSigningKey},
@@ -111,10 +109,7 @@ async fn resolve_inbound_request(
         .map_err(coordinator_error)?
     {
         BeginResult::Cached(response) => Ok(response),
-        BeginResult::Waiter(waiter) => waiter
-            .wait()
-            .await
-            .map_err(wait_error),
+        BeginResult::Waiter(waiter) => waiter.wait().await.map_err(wait_error),
         BeginResult::Leader(lease) => {
             let response = execute_request(
                 &request,
@@ -198,15 +193,8 @@ async fn execute_request(
                 let request = forwarded.clone();
                 pending.spawn(async move {
                     let peer_id = peer.peer_id.clone();
-                    let result = query_neighbour(
-                        peer,
-                        &local_id,
-                        signer,
-                        sessions,
-                        registry,
-                        config,
-                        request,
-                    )
+                    let result =
+                        query_neighbour(peer, &local_id, signer, sessions, registry, config, request)
                     .await;
                     (peer_id, result)
                 });
@@ -219,14 +207,22 @@ async fn execute_request(
                     Ok(response) => {
                         let Some(current_peer) = peer_store.get(&peer_id)? else {
                             partial = true;
-                            push_error(&mut neighbour_errors, &peer_id, "peer was removed during query");
+                            push_error(
+                                &mut neighbour_errors,
+                                &peer_id,
+                                "peer was removed during query",
+                            );
                             continue;
                         };
                         if current_peer.status != PeerStatus::Approved
                             || !current_peer.permissions.import_routes
                         {
                             partial = true;
-                            push_error(&mut neighbour_errors, &peer_id, "peer approval or import permission changed during query");
+                            push_error(
+                                &mut neighbour_errors,
+                                &peer_id,
+                                "peer approval or import permission changed during query",
+                            );
                             continue;
                         }
                         if response.partial {
@@ -252,8 +248,12 @@ async fn execute_request(
                                 push_error(&mut neighbour_errors, &peer_id, &reason);
                             }
                         }
-                        if let Err(error) = neighbour_store.record_success(&peer_id, unix_now_secs()) {
-                            eprintln!("Could not update federated neighbour success for {peer_id}: {error}");
+                        if let Err(error) =
+                            neighbour_store.record_success(&peer_id, unix_now_secs())
+                        {
+                            eprintln!(
+                                "Could not update federated neighbour success for {peer_id}: {error}"
+                            );
                         }
                     }
                     Err(reason) => {
@@ -268,7 +268,8 @@ async fn execute_request(
     }
 
     let mut candidates = if local_candidates.is_empty() {
-        route_store.candidate_envelopes(&request.service_name, unix_now_secs())?
+        route_store
+            .candidate_envelopes(&request.service_name, unix_now_secs())?
             .into_iter()
             .filter(|route| route.immediate_advertiser().0 != upstream_peer_id)
             .collect::<Vec<_>>()
@@ -276,9 +277,16 @@ async fn execute_request(
         local_candidates
     };
     candidates.sort_by(|left, right| {
-        left.announcement.announcement.origin_id
+        left.announcement
+            .announcement
+            .origin_id
             .cmp(&right.announcement.announcement.origin_id)
-            .then_with(|| left.announcement.announcement.route_id.cmp(&right.announcement.announcement.route_id))
+            .then_with(|| {
+                left.announcement
+                    .announcement
+                    .route_id
+                    .cmp(&right.announcement.announcement.route_id)
+            })
     });
     candidates.dedup_by(|left, right| {
         left.announcement.announcement.route_id == right.announcement.announcement.route_id
@@ -291,7 +299,11 @@ async fn execute_request(
         if envelope.announcement.announcement.origin_id == local_peer_id {
             if envelope.announcement.announcement.origin_public_key
                 != local_signer.public_key_hex()?
-                || envelope.announcement.announcement.origin_signature_algorithm != local_signer.algorithm()
+                || envelope
+                    .announcement
+                    .announcement
+                    .origin_signature_algorithm
+                    != local_signer.algorithm()
             {
                 partial = true;
                 continue;
@@ -332,33 +344,32 @@ async fn query_neighbour(
         return Err("federated request deadline expired".into());
     }
     let timeout_ms = remaining_ms.min(MAX_FEDERATED_NEIGHBOUR_TIMEOUT_MS as i64) as u64;
-    timeout(
-        Duration::from_millis(timeout_ms),
-        async {
-            let mut channel = connect_and_authenticate_peer(
-                &peer,
-                local_peer_id,
-                &local_signer,
-                &sessions,
-                &crypto_registry,
-                client_config,
-                unix_now_secs(),
-            )
-            .await?;
-            write_peer_frame(
-                channel.stream_mut(),
-                &PeerWireMessage::FederatedResolveRequest(request.clone()),
-            )
-            .await?;
-            let message: PeerWireMessage = read_peer_frame(channel.stream_mut()).await?;
-            let response = match message {
-                PeerWireMessage::FederatedResolveResponse(response) => response,
-                _ => return Err("peer returned the wrong message type for federated resolution".into()),
-            };
-            response.validate_for_request(&request, &peer.peer_id)?;
-            Ok(response)
-        },
-    )
+    timeout(Duration::from_millis(timeout_ms), async {
+        let mut channel = connect_and_authenticate_peer(
+            &peer,
+            local_peer_id,
+            &local_signer,
+            &sessions,
+            &crypto_registry,
+            client_config,
+            unix_now_secs(),
+        )
+        .await?;
+        write_peer_frame(
+            channel.stream_mut(),
+            &PeerWireMessage::FederatedResolveRequest(request.clone()),
+        )
+        .await?;
+        let message: PeerWireMessage = read_peer_frame(channel.stream_mut()).await?;
+        let response = match message {
+            PeerWireMessage::FederatedResolveResponse(response) => response,
+            _ => {
+                return Err("peer returned the wrong message type for federated resolution".into());
+            }
+        };
+        response.validate_for_request(&request, &peer.peer_id)?;
+        Ok(response)
+    })
     .await
     .map_err(|_| "federated neighbour query timed out".to_string())?
 }
@@ -393,7 +404,9 @@ fn coordinator_error(error: CoordinatorError) -> String {
         CoordinatorError::Expired => "federated request expired".into(),
         CoordinatorError::ConflictingRequestId => "conflicting federated request ID".into(),
         CoordinatorError::CapacityExceeded => "federated request capacity exceeded".into(),
-        CoordinatorError::WaiterCapacityExceeded => "federated request waiter limit exceeded".into(),
+        CoordinatorError::WaiterCapacityExceeded => {
+            "federated request waiter limit exceeded".into()
+        },
         CoordinatorError::LockPoisoned => "federated request coordinator lock poisoned".into(),
     }
 }
