@@ -59,16 +59,14 @@ impl PeerRecord {
         if self.endpoint.trim().is_empty() || self.endpoint.len() > 2048 {
             return Err("peer endpoint must contain 1 to 2048 characters".into());
         }
-        if self.signature_algorithm != "ed25519" {
-            return Err(format!("unsupported peer signature algorithm: {}", self.signature_algorithm));
+        if self.signature_algorithm.trim().is_empty() || self.signature_algorithm.len() > 64 {
+            return Err("peer signature algorithm identifier is invalid".into());
         }
         let key = hex::decode(&self.public_key)
             .map_err(|_| "peer public key must be hexadecimal".to_string())?;
-        let key: [u8; 32] = key
-            .try_into()
-            .map_err(|_| "Ed25519 public key must be exactly 32 bytes".to_string())?;
-        ed25519_dalek::VerifyingKey::from_bytes(&key)
-            .map_err(|_| "peer public key is not a valid Ed25519 key".to_string())?;
+        if key.is_empty() || key.len() > 16_384 {
+            return Err("peer public key has an invalid encoded size".into());
+        }
         if self.max_imported_routes == 0 {
             return Err("max_imported_routes must be greater than zero".into());
         }
@@ -464,9 +462,15 @@ impl PeerAuthenticator {
 mod tests {
     use super::*;
 
+    fn challenger() -> PeerSigningKey {
+        let registry = PeerCryptoRegistry::with_ed25519();
+        PeerSigningKey::from_secret(&registry, "ed25519", vec![88u8; 32]).unwrap()
+    }
+
     fn peer(key: &SigningKey, status: PeerStatus) -> PeerRecord {
         PeerRecord {
             peer_id: "node-b".into(),
+            signature_algorithm: "ed25519".into(),
             public_key: hex::encode(key.verifying_key().to_bytes()),
             endpoint: "https://node-b.example.test".into(),
             status,
@@ -522,13 +526,13 @@ mod tests {
         let peer_key = SigningKey::from_bytes(&[74u8; 32]);
         let peer = peer(&peer_key, PeerStatus::Approved);
         let mut auth = PeerAuthenticator::new();
-        let challenge = auth.issue_challenge("node-a", &peer, 1_000).unwrap();
+        let challenge = auth.issue_challenge("node-a", &challenger(), &peer, 1_000).unwrap();
         let proof = PeerProof::sign(&challenge, &peer_key).unwrap();
 
         assert_eq!(challenge.expires_at, 1_000 + PEER_CHALLENGE_TTL_SECS);
-        assert!(auth.verify_response(&proof, &peer, 1_001).is_ok());
+        assert!(auth.verify_response(&proof, &peer, &PeerCryptoRegistry::with_ed25519(), 1_001).is_ok());
         assert_eq!(auth.pending_count(), 0);
-        assert!(auth.verify_response(&proof, &peer, 1_002).is_err());
+        assert!(auth.verify_response(&proof, &peer, &PeerCryptoRegistry::with_ed25519(), 1_002).is_err());
     }
 
     #[test]
@@ -538,23 +542,23 @@ mod tests {
         let approved = peer(&peer_key, PeerStatus::Approved);
         let mut auth = PeerAuthenticator::new();
 
-        let challenge = auth.issue_challenge("node-a", &approved, 2_000).unwrap();
+        let challenge = auth.issue_challenge("node-a", &challenger(), &approved, 2_000).unwrap();
         let wrong_proof = PeerProof::sign(&challenge, &attacker_key).unwrap();
         assert!(
-            auth.verify_response(&wrong_proof, &approved, 2_001)
+            auth.verify_response(&wrong_proof, &approved, &PeerCryptoRegistry::with_ed25519(), 2_001)
                 .is_err()
         );
 
         let challenge = auth.issue_challenge("node-a", &approved, 3_000).unwrap();
         let proof = PeerProof::sign(&challenge, &peer_key).unwrap();
         assert!(
-            auth.verify_response(&proof, &approved, 3_061)
+            auth.verify_response(&proof, &approved, &PeerCryptoRegistry::with_ed25519(), 3_061)
                 .unwrap_err()
                 .contains("expired")
         );
 
         let pending = peer(&peer_key, PeerStatus::Pending);
-        assert!(auth.issue_challenge("node-a", &pending, 4_000).is_err());
+        assert!(auth.issue_challenge("node-a", &challenger(), &pending, 4_000).is_err());
     }
 
     #[test]
@@ -565,6 +569,6 @@ mod tests {
         let mut challenge = auth.issue_challenge("node-a", &approved, 5_000).unwrap();
         challenge.challenger_id = "node-attacker".into();
         let proof = PeerProof::sign(&challenge, &peer_key).unwrap();
-        assert!(auth.verify_response(&proof, &approved, 5_001).is_err());
+        assert!(auth.verify_response(&proof, &approved, &PeerCryptoRegistry::with_ed25519(), 5_001).is_err());
     }
 }
