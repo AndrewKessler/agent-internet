@@ -31,6 +31,7 @@ use tokio::{
 
 pub const ROUTE_EXCHANGE_PROTOCOL_VERSION: u16 = 1;
 pub const MAX_ROUTE_ITEMS_PER_BATCH: usize = 10;
+pub const MAX_ROUTE_SYNC_OFFSET: usize = 10_000;
 pub const MAX_CONCURRENT_INBOUND_PEERS: usize = 8;
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 60;
 
@@ -72,6 +73,13 @@ impl RouteExchangeBatch {
         }
         if self.announcements.len() + self.withdrawals.len() > MAX_ROUTE_ITEMS_PER_BATCH {
             return Err("route-exchange batch exceeds the item limit".into());
+        }
+        if matches!(
+            self.next_cursor,
+            Some(RouteExchangeCursor::Announcements(offset) | RouteExchangeCursor::Withdrawals(offset))
+                if offset > MAX_ROUTE_SYNC_OFFSET
+        ) {
+            return Err("route-exchange cursor exceeds the configured bound".into());
         }
         Ok(())
     }
@@ -266,6 +274,11 @@ pub async fn sync_with_peer(
     .await?;
     write_peer_frame(channel.stream_mut(), &batch).await?;
     let ack: RouteExchangeAck = read_peer_frame(channel.stream_mut()).await?;
+    if ack.protocol_version != ROUTE_EXCHANGE_PROTOCOL_VERSION
+        || ack.next_cursor != batch.next_cursor
+    {
+        return Err("route-exchange acknowledgement does not match the request".into());
+    }
     Ok(ack)
 }
 
