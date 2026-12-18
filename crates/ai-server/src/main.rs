@@ -440,7 +440,10 @@ fn authorize_operator(
     headers: &HeaderMap,
 ) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
     let expected = state.admin_token.as_deref().ok_or_else(|| {
-        error(StatusCode::SERVICE_UNAVAILABLE, "operator management is not configured")
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "operator management is not configured",
+        )
     })?;
     let supplied = headers
         .get(axum::http::header::AUTHORIZATION)
@@ -453,12 +456,14 @@ fn authorize_operator(
     let max_len = expected.len().max(supplied.len());
     for index in 0..max_len {
         difference |= usize::from(
-            expected.get(index).copied().unwrap_or(0)
-                ^ supplied.get(index).copied().unwrap_or(0),
+            expected.get(index).copied().unwrap_or(0) ^ supplied.get(index).copied().unwrap_or(0),
         );
     }
     if difference != 0 {
-        return Err(error(StatusCode::UNAUTHORIZED, "invalid operator bearer token"));
+        return Err(error(
+            StatusCode::UNAUTHORIZED,
+            "invalid operator bearer token",
+        ));
     }
     Ok(())
 }
@@ -662,13 +667,7 @@ mod tests {
         let token = "test-operator-token-with-more-than-32-characters";
         let state = AppState::open_with_admin_token(&path, Some(token.into())).unwrap();
         let router = app(state);
-        let (status, _) = send(
-            router.clone(),
-            "GET",
-            "/v1/admin/peers".into(),
-            None,
-        )
-        .await;
+        let (status, _) = send(router.clone(), "GET", "/v1/admin/peers".into(), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
         let (status, _) = send_bearer(
@@ -699,14 +698,8 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(created["status"], "pending");
 
-        let (status, listed) = send_bearer(
-            router.clone(),
-            "GET",
-            "/v1/admin/peers".into(),
-            token,
-            None,
-        )
-        .await;
+        let (status, listed) =
+            send_bearer(router.clone(), "GET", "/v1/admin/peers".into(), token, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(listed.as_array().unwrap().len(), 1);
 
