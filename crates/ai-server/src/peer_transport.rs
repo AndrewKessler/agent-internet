@@ -124,10 +124,7 @@ impl<S> TlsExporter for tokio_rustls::client::TlsStream<S> {
 }
 
 impl<S> TlsExporter for tokio_rustls::server::TlsStream<S> {
-    fn derive_exporter(
-        &self,
-        context: &[u8],
-    ) -> Result<[u8; TLS_EXPORTER_LEN], String> {
+    fn derive_exporter(&mut self, context: &[u8]) -> Result<[u8; TLS_EXPORTER_LEN], String> {
         let (_, connection) = self.get_mut();
         let exporter = connection
             .exporter()
