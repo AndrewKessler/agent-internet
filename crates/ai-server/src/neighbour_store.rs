@@ -355,6 +355,21 @@ mod tests {
     }
 
     #[test]
+    fn membership_gossip_permission_alone_makes_peer_eligible() {
+        let directory = tempdir().unwrap();
+        let store = NeighbourStore::open(&directory.path().join("membership-only.sqlite3")).unwrap();
+        let mut membership_peer = peer("membership-node", PeerStatus::Approved);
+        membership_peer.permissions.import_routes = false;
+        membership_peer.permissions.export_routes = false;
+        membership_peer.permissions.membership_gossip = true;
+
+        let active = store
+            .refresh(&[membership_peer], "local-node", 100)
+            .unwrap();
+        assert_eq!(active, vec!["membership-node"]);
+    }
+
+    #[test]
     fn three_failures_deactivate_peer_and_apply_bounded_backoff() {
         let directory = tempdir().unwrap();
         let store = NeighbourStore::open(&directory.path().join("liveness.sqlite3")).unwrap();
