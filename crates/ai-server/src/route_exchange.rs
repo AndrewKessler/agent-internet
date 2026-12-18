@@ -458,6 +458,12 @@ pub async fn sync_with_peer(
                 "received a federated-resolution response while awaiting route sync".into(),
             );
         }
+        PeerWireMessage::MembershipGossipRequest(_) => {
+            return Err("received a membership-gossip request while awaiting route sync".into());
+        }
+        PeerWireMessage::MembershipGossipResponse(_) => {
+            return Err("received a membership-gossip response while awaiting route sync".into());
+        }
     };
     if ack.protocol_version != ROUTE_EXCHANGE_PROTOCOL_VERSION
         || ack.next_cursor != batch.next_cursor
