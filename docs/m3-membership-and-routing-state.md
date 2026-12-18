@@ -2,7 +2,7 @@
 
 ## Status
 
-M3 implementation is in progress. The core peer lifecycle and one-time challenge-response primitives are implemented. The server now has SQLite-backed peer records, bearer-token-protected operator peer controls, and durable route announcement/withdrawal storage with sequence tombstones. These are persistence and control-plane foundations: transport-bound authenticated sessions, route-exchange handlers, quota enforcement, neighbour management, and federated resolution are still outstanding. The numeric limits below are conservative beta defaults for measurement, not protocol constants.
+M3 implementation is in progress. The core peer lifecycle and one-time challenge-response primitives are implemented. The server now has SQLite-backed peer records, bearer-token-protected operator peer controls, durable route announcement/withdrawal storage with sequence tombstones, and an initial inbound peer-authentication handshake that issues short-lived in-memory session credentials. This handshake authenticates the responding peer to the node that issued the challenge; it is not yet mutual authentication or a transport-bound encrypted session. Route-exchange handlers, quota enforcement, neighbour management, and federated resolution remain outstanding. The numeric limits below are conservative beta defaults for measurement, not protocol constants.
 
 ## 1. Scope and terminology
 
@@ -53,7 +53,7 @@ Peer key changes require an explicit authenticated rotation procedure or operato
 
 A network session must prove possession of the public key stored in the approved peer record. The initial handshake should use a fresh challenge/nonce and signatures over a domain-separated transcript containing both node identities, both public keys, protocol version, and both nonces. Both sides prove possession; replayed challenges must fail.
 
-The transport should be encrypted and authenticated in deployment. The application-level identity check remains mandatory even when transport security is used. The implementation must bind the authenticated session identity to the configured peer record and reject a mismatch.
+The transport must be encrypted and authenticated in deployment. The application-level identity check remains mandatory even when transport security is used. The current server implementation issues a challenge to a configured peer, verifies its Ed25519 proof, and returns a five-minute bearer credential held in memory. Requests presenting the credential are mapped back to the configured peer ID, and approval is rechecked; suspension/revocation invalidates active credentials. This is an initial one-way inbound authentication flow, not mutual authentication or cryptographic binding to a particular TCP/TLS connection. The API must only be exposed through the trusted HTTPS reverse proxy. A later step must add a peer client, mutual authentication, and transport/session binding before route exchange is enabled.
 
 A valid session authenticates the peer; it does not by itself authorise route import, route export, or membership changes. Those are separate policy decisions.
 
@@ -162,7 +162,7 @@ A node should not need a complete copy of global membership or every service rou
 ## 7. Implementation sequence
 
 1. Persist peer records and lifecycle state; add operator-authenticated peer-management controls. (SQLite persistence and an initial single-token operator API are implemented; production credential management and multi-operator controls remain open.)
-2. Bind the implemented challenge-response proof to network transport and authenticated sessions.
+2. Implemented initial inbound challenge-response and short-lived peer session credentials. Remaining: peer client, mutual authentication, and binding to the authenticated transport/session.
 3. Enforce route-import permission and per-peer/global quotas at the route-table boundary.
 4. Add persistent route state and withdrawal tombstones. (The SQLite storage primitive is implemented and initialized by the server; it is not yet connected to peer exchange or federated resolution.)
 5. Implement bounded neighbour selection and liveness.
@@ -173,7 +173,7 @@ A node should not need a complete copy of global membership or every service rou
 ## 8. Acceptance criteria
 
 - Unknown or unapproved peers cannot import routes.
-- A peer session must prove possession of the configured key; key mismatch and replayed challenges fail. (The core challenge-response primitive is implemented; transport/session integration remains outstanding.)
+- The initial inbound peer handshake proves possession of the configured key; key mismatch and replayed challenges fail. Mutual authentication and transport-level session binding remain outstanding.
 - Import/export permissions are independent and enforced.
 - Per-peer and global route limits are enforced under concurrent updates.
 - One peer cannot evict another peer's routes by flooding.
