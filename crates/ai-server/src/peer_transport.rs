@@ -22,9 +22,9 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::TcpStream,
     time::{Duration, timeout},
 };
-use tokio::{net::TcpStream, time::{Duration, timeout}};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use url::Url;
 
