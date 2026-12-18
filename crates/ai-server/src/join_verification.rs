@@ -429,6 +429,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn proof_of_possession_supports_mixed_classical_and_post_quantum_signatures() {
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        let challenger = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x43; 32]).unwrap();
+        let candidate_signer =
+            PeerSigningKey::from_secret(&registry, "ml-dsa-65", vec![0x44; 32]).unwrap();
+        let candidate = candidate("node-pq", &candidate_signer);
+        let challenge =
+            JoinVerificationChallenge::issue("node-a", &challenger, "node-pq", 4_000).unwrap();
+        let exporter = [0x72; 32];
+        let proof = JoinVerificationProof::respond(
+            &challenge,
+            "node-pq",
+            &candidate_signer,
+            &registry,
+            &exporter,
+            4_001,
+        )
+        .unwrap();
+
+        proof
+            .verify(&challenge, &candidate, &registry, &exporter, 4_002)
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn operator_verification_uses_live_hybrid_tls_and_returns_only_proof() {
         let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
