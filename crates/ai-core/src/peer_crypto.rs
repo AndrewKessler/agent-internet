@@ -35,6 +35,23 @@ impl PeerCryptoRegistry {
         registry
     }
 
+    /// Build a registry containing exactly the explicitly allowed built-in
+    /// algorithms. Unknown names fail closed.
+    pub fn with_algorithms(algorithms: &[&str]) -> Result<Self, String> {
+        let mut registry = Self::new();
+        for algorithm in algorithms {
+            match *algorithm {
+                "ed25519" => registry.register(Arc::new(Ed25519Provider)),
+                "ml-dsa-65" => registry.register(Arc::new(MlDsa65Provider)),
+                other => return Err(format!("unsupported peer signature algorithm: {other}")),
+            }
+        }
+        if registry.providers.is_empty() {
+            return Err("at least one peer signature algorithm must be enabled".into());
+        }
+        Ok(registry)
+    }
+
     pub fn register(&mut self, provider: Arc<dyn PeerSignatureProvider>) {
         self.providers
             .insert(provider.algorithm().to_string(), provider);
