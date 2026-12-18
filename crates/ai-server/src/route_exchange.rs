@@ -328,6 +328,9 @@ pub async fn run_peer_listener(
     route_store: Arc<RouteStore>,
     neighbour_store: Arc<crate::neighbour_store::NeighbourStore>,
     crypto_registry: Arc<PeerCryptoRegistry>,
+    sessions: Arc<PeerSessions>,
+    client_config: Option<Arc<rustls::ClientConfig>>,
+    coordinator: Arc<crate::federated_resolution::FederatedResolveCoordinator>,
 ) -> Result<(), String> {
     let listener = TcpListener::bind(bind_address)
         .await
@@ -351,6 +354,9 @@ pub async fn run_peer_listener(
         let route_store = route_store.clone();
         let neighbour_store = neighbour_store.clone();
         let crypto_registry = crypto_registry.clone();
+        let sessions = sessions.clone();
+        let client_config = client_config.clone();
+        let coordinator = coordinator.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let result = async {
@@ -370,10 +376,15 @@ pub async fn run_peer_listener(
                 let authenticated_peer_id = channel.peer_id().to_string();
                 match handle_inbound_route_exchange(
                     channel,
-                    &peer_store,
-                    &route_store,
-                    &crypto_registry,
+                    peer_store,
+                    route_store,
+                    crypto_registry,
                     &local_peer_id,
+                    local_signer,
+                    neighbour_store.clone(),
+                    sessions,
+                    client_config,
+                    coordinator,
                 )
                 .await
                 {
