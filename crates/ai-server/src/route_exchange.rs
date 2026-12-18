@@ -416,7 +416,10 @@ pub async fn run_peer_sync_loop(
                 Ok(ack) => {
                     cursors.insert(peer.peer_id.clone(), ack.next_cursor.clone());
                     if let Err(error) = neighbour_store.record_success(&peer.peer_id, unix_now()) {
-                        eprintln!("Could not update neighbour success for {}: {error}", peer.peer_id);
+                        eprintln!(
+                            "Could not update neighbour success for {}: {error}",
+                            peer.peer_id
+                        );
                     }
                     if ack.rejected_announcements.len() + ack.rejected_withdrawals.len() > 0 {
                         eprintln!(
