@@ -197,6 +197,16 @@ mod tests {
                 .unwrap_err()
                 .contains("cannot be changed")
         );
+
+        let mut algorithm_change = peer(&key, "node-b");
+        algorithm_change.signature_algorithm = "ml-dsa-65".into();
+        algorithm_change.updated_at = 101;
+        assert!(
+            store
+                .insert(&algorithm_change)
+                .unwrap_err()
+                .contains("signature algorithm")
+        );
         store
             .set_status("node-b", PeerStatus::Revoked, 120)
             .unwrap();
