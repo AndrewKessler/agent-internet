@@ -841,6 +841,84 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
     }
 
+
+    #[tokio::test]
+    async fn peer_session_api_authenticates_proof_and_rechecks_approval() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("registry.sqlite3");
+        let state = AppState::open_with_identity(&path, None, Some("node-a".into())).unwrap();
+        let key = SigningKey::from_bytes(&[161u8; 32]);
+        let peer = ai_core::peer::PeerRecord {
+            peer_id: "node-b".into(),
+            public_key: hex::encode(key.verifying_key().to_bytes()),
+            endpoint: "https://node-b.example.test".into(),
+            status: ai_core::peer::PeerStatus::Approved,
+            permissions: Default::default(),
+            max_imported_routes: 100,
+            created_at: now(),
+            updated_at: now(),
+        };
+        state.peer_store.insert(&peer).unwrap();
+        let router = app(state.clone());
+
+        let (status, challenge_value) = send(
+            router.clone(),
+            "POST",
+            "/v1/peer/session/challenge".into(),
+            Some(serde_json::json!({"peer_id":"node-b"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let challenge: ai_core::peer::PeerChallenge =
+            serde_json::from_value(challenge_value).unwrap();
+        let proof = ai_core::peer::PeerProof::sign(&challenge, &key).unwrap();
+
+        let (status, credential) = send(
+            router.clone(),
+            "POST",
+            "/v1/peer/session/verify".into(),
+            Some(serde_json::to_value(&proof).unwrap()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let token = credential["token"].as_str().unwrap().to_string();
+        assert_eq!(credential["peer_id"], "node-b");
+
+        let (status, session) = send_bearer(
+            router.clone(),
+            "GET",
+            "/v1/peer/session".into(),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(session["peer_id"], "node-b");
+
+        let (status, _) = send(
+            router,
+            "POST",
+            "/v1/peer/session/verify".into(),
+            Some(serde_json::to_value(&proof).unwrap()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        state
+            .peer_store
+            .set_status("node-b", ai_core::peer::PeerStatus::Suspended, now())
+            .unwrap();
+        let (status, _) = send_bearer(
+            app(state),
+            "GET",
+            "/v1/peer/session".into(),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
     #[tokio::test]
     async fn registry_api_persists_and_enforces_the_lifecycle() {
         let directory = tempfile::tempdir().unwrap();
