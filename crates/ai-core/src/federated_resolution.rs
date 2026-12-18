@@ -130,8 +130,7 @@ impl FederatedResolveRequest {
         if self.remaining_hops > MAX_FEDERATED_RESOLVE_HOPS {
             return Err("federated resolve hop budget exceeds the maximum".into());
         }
-        if self.visited_nodes.len() + usize::from(self.remaining_hops)
-            != MAX_FEDERATED_RESOLVE_PATH
+        if self.visited_nodes.len() + usize::from(self.remaining_hops) != MAX_FEDERATED_RESOLVE_PATH
         {
             return Err("federated resolve path and remaining hop budget are inconsistent".into());
         }
