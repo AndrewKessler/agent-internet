@@ -93,7 +93,14 @@ impl PeerSigningKey {
         algorithm: &str,
         secret: Vec<u8>,
     ) -> Result<Self, String> {
-        let provider = registry.provider(algorithm)?;
+        let provider = match registry.provider(algorithm) {
+            Ok(provider) => provider,
+            Err(error) => {
+                let mut secret = secret;
+                secret.zeroize();
+                return Err(error);
+            }
+        };
         // Validate the secret and ensure the provider can derive a public key.
         if let Err(error) = provider.public_key(&secret) {
             let mut secret = secret;
