@@ -117,7 +117,7 @@ impl NeighbourStore {
                     consecutive_failures = 0,
                     next_attempt_at = ?3,
                     last_error = NULL",
-                params![peer_id, i64::from(active), now],
+                params![peer_id, if active { 1_i64 } else { 0_i64 }, now],
             )
             .map_err(|error| error.to_string())?;
         transaction.commit().map_err(|error| error.to_string())?;
@@ -162,7 +162,7 @@ impl NeighbourStore {
                     last_error = ?6",
                 params![
                     peer_id,
-                    i64::from(active),
+                    if active { 1_i64 } else { 0_i64 },
                     now,
                     failures,
                     next_attempt,
@@ -287,7 +287,7 @@ fn row_to_neighbour(row: &rusqlite::Row<'_>) -> rusqlite::Result<NeighbourRecord
         active: row.get::<_, i64>(1)? != 0,
         last_success_at: row.get(2)?,
         last_failure_at: row.get(3)?,
-        consecutive_failures: row.get(4)?,
+        consecutive_failures: row.get::<_, i64>(4)? as u32,
         next_attempt_at: row.get(5)?,
         last_error: row.get(6)?,
     })
