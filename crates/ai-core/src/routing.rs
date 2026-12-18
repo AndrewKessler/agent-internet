@@ -300,6 +300,7 @@ mod tests {
             route_id: Uuid::from_u128(42),
             service_name: "weather.lookup".into(),
             origin_id: "operator-a".into(),
+            origin_signature_algorithm: "ed25519".into(),
             origin_public_key: hex::encode(key.verifying_key().to_bytes()),
             sequence: 2,
             withdrawn_at: 1_800_000_100,
