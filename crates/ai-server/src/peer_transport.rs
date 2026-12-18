@@ -110,14 +110,10 @@ pub trait TlsExporter {
 }
 
 impl<S> TlsExporter for tokio_rustls::client::TlsStream<S> {
-    fn derive_exporter(&mut self, context: &[u8]) -> Result<[u8; TLS_EXPORTER_LEN], String> {
+    fn derive_exporter(&self, context: &[u8]) -> Result<[u8; TLS_EXPORTER_LEN], String> {
         let (_, connection) = self.get_ref();
         connection
-            .export_keying_material(
-                [0u8; TLS_EXPORTER_LEN],
-                TLS_EXPORTER_LABEL,
-                Some(context),
-            )
+            .export_keying_material([0u8; TLS_EXPORTER_LEN], TLS_EXPORTER_LABEL, Some(context))
             .map_err(|error| format!("TLS exporter derivation failed: {error}"))
     }
 }
