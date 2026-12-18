@@ -1,4 +1,4 @@
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -177,23 +177,6 @@ fn empty_object() -> Value {
     Value::Object(Default::default())
 }
 
-fn decode_verifying_key(value: &str) -> Result<VerifyingKey, String> {
-    let bytes = decode_hex::<32>(value, "origin public key")?;
-    VerifyingKey::from_bytes(&bytes).map_err(|_| "invalid Ed25519 origin public key".into())
-}
-
-fn decode_signature(value: &str) -> Result<Signature, String> {
-    let bytes = decode_hex::<64>(value, "signature")?;
-    Ok(Signature::from_bytes(&bytes))
-}
-
-fn decode_hex<const N: usize>(value: &str, label: &str) -> Result<[u8; N], String> {
-    let bytes = hex::decode(value).map_err(|_| format!("{label} must be hexadecimal"))?;
-    bytes
-        .try_into()
-        .map_err(|_| format!("{label} must be exactly {} bytes", N))
-}
-
 fn verify_origin_key(origin_public_key: &str, key: &SigningKey) -> Result<(), String> {
     let expected = hex::encode(key.verifying_key().to_bytes());
     if origin_public_key != expected {
@@ -220,6 +203,42 @@ mod tests {
             issued_at: now,
             expires_at: now + 3600,
         }
+    }
+
+
+    #[test]
+    fn ml_dsa_65_signs_and_verifies_route_announcements_and_withdrawals() {
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        let key = PeerSigningKey::from_secret(&registry, "ml-dsa-65", vec![0x33; 32]).unwrap();
+        let now = 1_800_000_000;
+        let route = RouteAnnouncement {
+            route_id: Uuid::from_u128(88),
+            service_name: "pq.service".into(),
+            endpoint: "https://pq.example.test/mcp".into(),
+            capabilities: vec!["pq".into()],
+            constraints: serde_json::json!({}),
+            origin_id: "pq-operator".into(),
+            origin_signature_algorithm: "ml-dsa-65".into(),
+            origin_public_key: key.public_key_hex().unwrap(),
+            sequence: 1,
+            issued_at: now,
+            expires_at: now + 3600,
+        };
+        let signed = SignedRouteAnnouncement::sign_with(route, &key).unwrap();
+        assert_eq!(signed.announcement.origin_signature_algorithm, "ml-dsa-65");
+        assert!(signed.validate_at(now + 1).is_ok());
+
+        let withdrawal = RouteWithdrawal {
+            route_id: Uuid::from_u128(88),
+            service_name: "pq.service".into(),
+            origin_id: "pq-operator".into(),
+            origin_signature_algorithm: "ml-dsa-65".into(),
+            origin_public_key: key.public_key_hex().unwrap(),
+            sequence: 2,
+            withdrawn_at: now + 10,
+        };
+        let signed_withdrawal = SignedRouteWithdrawal::sign_with(withdrawal, &key).unwrap();
+        assert!(signed_withdrawal.validate_at(now + 10).is_ok());
     }
 
     #[test]
