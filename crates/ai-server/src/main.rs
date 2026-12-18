@@ -1588,6 +1588,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn peer_health_retry_and_audit_apis_are_operator_authenticated() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("peer-operations.sqlite3");
+        let token = "peer-operations-admin-token-with-more-than-32-characters";
+        let state = AppState::open_with_admin_token(&path, Some(token.into())).unwrap();
+        let router = app(state);
+        let key = SigningKey::from_bytes(&[171u8; 32]);
+        let request = serde_json::json!({
+            "peer_id": "node-ops",
+            "public_key": hex::encode(key.verifying_key().to_bytes()),
+            "endpoint": "https://node-ops.example.test",
+            "max_imported_routes": 250
+        });
+        let (status, _) = send_bearer(
+            router.clone(),
+            "POST",
+            "/v1/admin/peers".into(),
+            token,
+            Some(request),
+        ).await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        let (status, _) = send_bearer(
+            router.clone(),
+            "PUT",
+            "/v1/admin/peers/node-ops/status".into(),
+            token,
+            Some(serde_json::json!({"status":"approved"})),
+        ).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, retry) = send_bearer(
+            router.clone(),
+            "POST",
+            "/v1/admin/neighbours/node-ops/retry".into(),
+            token,
+            None,
+        ).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(retry["active"], false);
+        assert_eq!(retry["consecutive_failures"], 0);
+
+        let (status, health) = send_bearer(
+            router.clone(),
+            "GET",
+            "/v1/admin/peer-health".into(),
+            token,
+            None,
+        ).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(health[0]["peer"]["status"], "approved");
+        assert_eq!(health[0]["neighbour"]["active"], false);
+
+        let (status, audit) = send_bearer(
+            router.clone(),
+            "GET",
+            "/v1/admin/peer-audit?limit=20".into(),
+            token,
+            None,
+        ).await;
+        assert_eq!(status, StatusCode::OK);
+        let actions: Vec<&str> = audit.as_array().unwrap().iter()
+            .map(|event| event["action"].as_str().unwrap())
+            .collect();
+        assert!(actions.contains(&"peer_created"));
+        assert!(actions.contains(&"peer_status_changed"));
+        assert!(actions.contains(&"peer_retry_requested"));
+
+        let (status, _) = send(
+            router,
+            "GET",
+            "/v1/admin/peer-audit".into(),
+            None,
+        ).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
     async fn local_route_api_publishes_resolves_and_withdraws_signed_routes() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("local-routes.sqlite3");
