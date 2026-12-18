@@ -119,9 +119,13 @@ impl FederatedResolveRequest {
         if self.deadline_at_ms <= now_ms
             || self.deadline_at_ms <= self.created_at_ms
             || self.deadline_at_ms
-                > self.created_at_ms.saturating_add(MAX_FEDERATED_RESOLVE_TTL_MS)
+                > self
+                    .created_at_ms
+                    .saturating_add(MAX_FEDERATED_RESOLVE_TTL_MS)
         {
-            return Err("federated resolve deadline is expired or exceeds the maximum lifetime".into());
+            return Err(
+                "federated resolve deadline is expired or exceeds the maximum lifetime".into(),
+            );
         }
         if self.remaining_hops > MAX_FEDERATED_RESOLVE_HOPS {
             return Err("federated resolve hop budget exceeds the maximum".into());
@@ -175,9 +179,11 @@ impl FederatedResolveResponse {
             return Err("federated resolve response path is invalid".into());
         }
         let mut seen = std::collections::HashSet::new();
-        if self.response_path.iter().any(|node| {
-            node.trim().is_empty() || node.len() > 128 || !seen.insert(node)
-        }) {
+        if self
+            .response_path
+            .iter()
+            .any(|node| node.trim().is_empty() || node.len() > 128 || !seen.insert(node))
+        {
             return Err("federated resolve response path contains a loop".into());
         }
         if self.routes.len() > usize::from(request.max_results)
@@ -186,9 +192,7 @@ impl FederatedResolveResponse {
             return Err("federated resolve response exceeds its result or error limit".into());
         }
         if self.neighbour_errors.iter().any(|error| {
-            error.peer_id.trim().is_empty()
-                || error.peer_id.len() > 128
-                || error.reason.len() > 256
+            error.peer_id.trim().is_empty() || error.peer_id.len() > 128 || error.reason.len() > 256
         }) {
             return Err("federated resolve response contains an invalid neighbour error".into());
         }
@@ -201,19 +205,14 @@ mod tests {
     use super::*;
 
     fn request(now_ms: i64) -> FederatedResolveRequest {
-        FederatedResolveRequest::new("weather.lookup".into(), "node-a".into(), now_ms, 20)
-            .unwrap()
+        FederatedResolveRequest::new("weather.lookup".into(), "node-a".into(), now_ms, 20).unwrap()
     }
 
     #[test]
     fn origin_request_is_bounded_and_clamps_result_count() {
-        let request = FederatedResolveRequest::new(
-            "weather.lookup".into(),
-            "node-a".into(),
-            1_000,
-            500,
-        )
-        .unwrap();
+        let request =
+            FederatedResolveRequest::new("weather.lookup".into(), "node-a".into(), 1_000, 500)
+                .unwrap();
         assert_eq!(request.max_results, MAX_FEDERATED_RESOLVE_RESULTS as u8);
         assert_eq!(request.remaining_hops, MAX_FEDERATED_RESOLVE_HOPS);
         assert_eq!(request.visited_nodes, vec!["node-a"]);
@@ -276,9 +275,7 @@ mod tests {
             partial: false,
             neighbour_errors: Vec::new(),
         };
-        response
-            .validate_for_request(&request, "node-c")
-            .unwrap();
+        response.validate_for_request(&request, "node-c").unwrap();
 
         let mut looped = response;
         looped.response_path = vec!["node-a".into(), "node-b".into(), "node-b".into()];
