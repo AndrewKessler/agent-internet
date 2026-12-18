@@ -1,5 +1,7 @@
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 use std::{collections::HashMap, sync::Arc};
+use ml_dsa::{signature::{Signer as MlDsaSigner, Verifier as MlDsaVerifier}, B32, KeyInit, MlDsa65, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey, VerifyingKey as MlDsaVerifyingKey};
+use zeroize::Zeroize;
 
 /// Pluggable peer-signature backend. Algorithm identifiers are carried in
 /// peer records and handshake messages; implementations can add PQ schemes
@@ -27,6 +29,12 @@ impl PeerCryptoRegistry {
         registry
     }
 
+    pub fn with_builtin_providers() -> Self {
+        let mut registry = Self::with_ed25519();
+        registry.register(Arc::new(MlDsa65Provider));
+        registry
+    }
+
     pub fn register(&mut self, provider: Arc<dyn PeerSignatureProvider>) {
         self.providers
             .insert(provider.algorithm().to_string(), provider);
@@ -50,6 +58,12 @@ pub struct PeerSigningKey {
     algorithm: String,
     secret: Vec<u8>,
     provider: Arc<dyn PeerSignatureProvider>,
+}
+
+impl Drop for PeerSigningKey {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+    }
 }
 
 impl PeerSigningKey {
@@ -86,6 +100,51 @@ impl PeerSigningKey {
 
     pub fn sign_hex(&self, message: &[u8]) -> Result<String, String> {
         Ok(hex::encode(self.sign(message)?))
+    }
+}
+
+
+/// RustCrypto implementation of FIPS 204 ML-DSA-65 (NIST security category 3).
+/// Private key material is represented by the 32-byte FIPS 204 seed.
+pub struct MlDsa65Provider;
+
+impl PeerSignatureProvider for MlDsa65Provider {
+    fn algorithm(&self) -> &'static str {
+        "ml-dsa-65"
+    }
+
+    fn public_key(&self, secret: &[u8]) -> Result<Vec<u8>, String> {
+        let seed: [u8; 32] = secret
+            .try_into()
+            .map_err(|_| "ML-DSA-65 private seed must be exactly 32 bytes".to_string())?;
+        let seed = B32::from(seed);
+        let signing_key = MlDsaSigningKey::<MlDsa65>::from_seed(&seed);
+        Ok(signing_key.verifying_key().encode().as_slice().to_vec())
+    }
+
+    fn sign(&self, secret: &[u8], message: &[u8]) -> Result<Vec<u8>, String> {
+        let seed: [u8; 32] = secret
+            .try_into()
+            .map_err(|_| "ML-DSA-65 private seed must be exactly 32 bytes".to_string())?;
+        let seed = B32::from(seed);
+        let signing_key = MlDsaSigningKey::<MlDsa65>::from_seed(&seed);
+        let signature = MlDsaSigner::try_sign(&signing_key, message)
+            .map_err(|_| "ML-DSA-65 signing failed".to_string())?;
+        Ok(signature.encode().as_slice().to_vec())
+    }
+
+    fn verify(
+        &self,
+        public_key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), String> {
+        let verifying_key = MlDsaVerifyingKey::<MlDsa65>::new_from_slice(public_key)
+            .map_err(|_| "invalid ML-DSA-65 public key encoding".to_string())?;
+        let signature = MlDsaSignature::<MlDsa65>::try_from(signature)
+            .map_err(|_| "invalid ML-DSA-65 signature encoding".to_string())?;
+        MlDsaVerifier::verify(&verifying_key, message, &signature)
+            .map_err(|_| "ML-DSA-65 signature verification failed".to_string())
     }
 }
 
@@ -140,6 +199,43 @@ mod tests {
         let registry = PeerCryptoRegistry::with_ed25519();
         assert_eq!(registry.algorithms(), vec!["ed25519"]);
         assert!(registry.provider("ml-dsa-65").is_err());
+        assert_eq!(
+            PeerCryptoRegistry::with_builtin_providers().algorithms(),
+            vec!["ed25519", "ml-dsa-65"]
+        );
+    }
+
+
+    #[test]
+    fn ml_dsa_65_provider_signs_verifies_and_rejects_tampering() {
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        let key = PeerSigningKey::from_secret(
+            &registry,
+            "ml-dsa-65",
+            vec![0x42; 32],
+        )
+        .unwrap();
+        let public_key = key.public_key().unwrap();
+        let message = b"agent-internet-ml-dsa-65-test";
+        let signature = key.sign(message).unwrap();
+
+        assert_eq!(public_key.len(), 1952);
+        assert_eq!(signature.len(), 3309);
+        let provider = registry.provider("ml-dsa-65").unwrap();
+        provider.verify(&public_key, message, &signature).unwrap();
+        assert!(provider.verify(&public_key, b"tampered", &signature).is_err());
+
+        let mut bad_signature = signature;
+        bad_signature[0] ^= 1;
+        assert!(provider.verify(&public_key, message, &bad_signature).is_err());
+    }
+
+    #[test]
+    fn ml_dsa_65_rejects_invalid_seed_and_key_lengths() {
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        assert!(PeerSigningKey::from_secret(&registry, "ml-dsa-65", vec![1; 31]).is_err());
+        let provider = registry.provider("ml-dsa-65").unwrap();
+        assert!(provider.verify(&[0; 32], b"message", &[0; 64]).is_err());
     }
 
     #[test]
