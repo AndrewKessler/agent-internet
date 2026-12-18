@@ -32,6 +32,243 @@ use tokio::{
 
 const MAX_FEDERATED_NEIGHBOUR_TIMEOUT_MS: u64 = 2_000;
 
+
+/// Execute a federated lookup initiated by this node's HTTP API. The coordinator
+/// applies the same in-flight bound and request-ID deduplication as inbound work.
+pub async fn resolve_from_origin(
+    service_name: String,
+    max_results: usize,
+    local_peer_id: &str,
+    local_signer: Arc<PeerSigningKey>,
+    peer_store: Arc<PeerStore>,
+    route_store: Arc<RouteStore>,
+    neighbour_store: Arc<NeighbourStore>,
+    sessions: Arc<PeerSessions>,
+    crypto_registry: Arc<PeerCryptoRegistry>,
+    client_config: Arc<ClientConfig>,
+    coordinator: Arc<FederatedResolveCoordinator>,
+) -> Result<FederatedResolveResponse, String> {
+    let request = FederatedResolveRequest::new(
+        service_name,
+        local_peer_id.to_string(),
+        unix_now_ms(),
+        max_results,
+    )?;
+
+    match coordinator
+        .begin(request.clone(), unix_now_ms())
+        .map_err(coordinator_error)?
+    {
+        BeginResult::Cached(response) => Ok((*response).clone()),
+        BeginResult::Waiter(waiter) => waiter.wait().await.map_err(wait_error),
+        BeginResult::Leader(lease) => {
+            let response = resolve_origin_leader(
+                &request,
+                local_peer_id,
+                local_signer,
+                peer_store,
+                route_store,
+                neighbour_store,
+                sessions,
+                crypto_registry,
+                client_config,
+            )
+            .await?;
+            lease
+                .complete(response.clone(), unix_now_ms())
+                .map_err(coordinator_error)?;
+            Ok(response)
+        }
+    }
+}
+
+async fn resolve_origin_leader(
+    request: &FederatedResolveRequest,
+    local_peer_id: &str,
+    local_signer: Arc<PeerSigningKey>,
+    peer_store: Arc<PeerStore>,
+    route_store: Arc<RouteStore>,
+    neighbour_store: Arc<NeighbourStore>,
+    sessions: Arc<PeerSessions>,
+    crypto_registry: Arc<PeerCryptoRegistry>,
+    client_config: Arc<ClientConfig>,
+) -> Result<FederatedResolveResponse, String> {
+    let mut routes = route_store.candidate_envelopes(&request.service_name, unix_now_secs())?;
+    let mut partial = false;
+    let mut neighbour_errors = Vec::new();
+
+    if routes.is_empty() {
+        let peers = peer_store.list()?;
+        neighbour_store.refresh(&peers, local_peer_id, unix_now_secs())?;
+        let active_ids = neighbour_store
+            .list()?
+            .into_iter()
+            .filter(|record| record.active)
+            .map(|record| record.peer_id)
+            .collect::<std::collections::HashSet<_>>();
+        let mut eligible = peers
+            .into_iter()
+            .filter(|peer| {
+                peer.status == PeerStatus::Approved
+                    && peer.permissions.import_routes
+                    && active_ids.contains(&peer.peer_id)
+            })
+            .collect::<Vec<_>>();
+        eligible.sort_by(|left, right| left.peer_id.cmp(&right.peer_id));
+        if eligible.len() > MAX_FEDERATED_RESOLVE_FANOUT {
+            partial = true;
+        }
+        eligible.truncate(MAX_FEDERATED_RESOLVE_FANOUT);
+
+        let mut pending = JoinSet::new();
+        for peer in eligible {
+            let local_id = local_peer_id.to_string();
+            let signer = local_signer.clone();
+            let peer_sessions = sessions.clone();
+            let registry = crypto_registry.clone();
+            let config = client_config.clone();
+            let forwarded_request = request.clone();
+            pending.spawn(async move {
+                let peer_id = peer.peer_id.clone();
+                let result = query_neighbour(
+                    peer,
+                    &local_id,
+                    signer,
+                    peer_sessions,
+                    registry,
+                    config,
+                    forwarded_request,
+                )
+                .await;
+                (peer_id, result)
+            });
+        }
+
+        while let Some(joined) = pending.join_next().await {
+            let (peer_id, result) =
+                joined.map_err(|error| format!("federated neighbour task failed: {error}"))?;
+            match result {
+                Ok(response) => {
+                    let Some(current_peer) = peer_store.get(&peer_id)? else {
+                        partial = true;
+                        push_error(&mut neighbour_errors, &peer_id, "peer was removed during query");
+                        continue;
+                    };
+                    if current_peer.status != PeerStatus::Approved
+                        || !current_peer.permissions.import_routes
+                    {
+                        partial = true;
+                        push_error(
+                            &mut neighbour_errors,
+                            &peer_id,
+                            "peer approval or import permission changed during query",
+                        );
+                        continue;
+                    }
+                    partial |= response.partial;
+                    for child_error in response.neighbour_errors {
+                        partial = true;
+                        push_error(
+                            &mut neighbour_errors,
+                            &child_error.peer_id,
+                            &child_error.reason,
+                        );
+                    }
+                    for envelope in &response.routes {
+                        match route_store.apply_envelope(
+                            envelope,
+                            &current_peer,
+                            local_peer_id,
+                            &crypto_registry,
+                            unix_now_secs(),
+                        ) {
+                            Ok(_) => {}
+                            Err(reason) => {
+                                partial = true;
+                                push_error(&mut neighbour_errors, &peer_id, &reason);
+                            }
+                        }
+                    }
+                    if let Err(error) = neighbour_store.record_success(&peer_id, unix_now_secs()) {
+                        eprintln!(
+                            "Could not update federated neighbour success for {peer_id}: {error}"
+                        );
+                    }
+                }
+                Err(reason) => {
+                    partial = true;
+                    push_error(&mut neighbour_errors, &peer_id, &reason);
+                    if let Err(store_error) =
+                        neighbour_store.record_failure(&peer_id, unix_now_secs(), &reason)
+                    {
+                        eprintln!(
+                            "Could not update federated neighbour failure for {peer_id}: {store_error}"
+                        );
+                    }
+                }
+            }
+        }
+
+        routes = route_store.candidate_envelopes(&request.service_name, unix_now_secs())?;
+    }
+
+    routes.sort_by(|left, right| {
+        left.announcement
+            .announcement
+            .origin_id
+            .cmp(&right.announcement.announcement.origin_id)
+            .then_with(|| {
+                left.announcement
+                    .announcement
+                    .route_id
+                    .cmp(&right.announcement.announcement.route_id)
+            })
+    });
+    routes.dedup_by(|left, right| {
+        left.announcement.announcement.route_id == right.announcement.announcement.route_id
+            && left.announcement.announcement.origin_id == right.announcement.announcement.origin_id
+    });
+    routes.truncate(usize::from(request.max_results));
+
+    let mut forwarded_routes = Vec::with_capacity(routes.len());
+    for envelope in routes {
+        if envelope.announcement.announcement.origin_id == local_peer_id {
+            if envelope.announcement.announcement.origin_public_key
+                != local_signer.public_key_hex()?
+                || envelope
+                    .announcement
+                    .announcement
+                    .origin_signature_algorithm
+                    != local_signer.algorithm()
+            {
+                partial = true;
+                continue;
+            }
+            forwarded_routes.push(envelope);
+        } else {
+            match envelope.append_hop_with(local_peer_id, &local_signer) {
+                Ok(forwarded) => forwarded_routes.push(forwarded),
+                Err(reason) => {
+                    partial = true;
+                    push_error(&mut neighbour_errors, local_peer_id, &reason);
+                }
+            }
+        }
+    }
+
+    let mut response = FederatedResolveResponse {
+        protocol_version: ai_core::federated_resolution::FEDERATED_RESOLVE_PROTOCOL_VERSION,
+        request_id: request.request_id,
+        responder_id: local_peer_id.to_string(),
+        response_path: request.visited_nodes.clone(),
+        routes: forwarded_routes,
+        partial: partial || !neighbour_errors.is_empty(),
+        neighbour_errors,
+    };
+    enforce_response_frame_limit(&mut response)?;
+    Ok(response)
+}
+
 pub async fn handle_inbound_resolve<T>(
     mut channel: AuthenticatedPeerChannel<T>,
     request: FederatedResolveRequest,
