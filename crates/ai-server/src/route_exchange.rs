@@ -9,7 +9,7 @@ use crate::{
     peer_sessions::PeerSessions,
     peer_store::PeerStore,
     peer_transport::{
-        AuthenticatedPeerChannel, connect_and_authenticate_peer, read_peer_frame,
+        AuthenticatedPeerChannel, connect_and_authenticate_peer, read_peer_frame, read_peer_handshake_frame,
         respond_peer_handshake_with_challenge, tls_acceptor, write_peer_frame,
     },
     peer_wire::PeerWireMessage,
@@ -540,7 +540,7 @@ pub async fn run_peer_listener(
                     .map_err(|error| format!("inbound peer TLS handshake failed: {error}"))?;
                 // The first frame selects either the established-peer handshake
                 // or the deliberately unauthenticated first-contact join proof.
-                let first: serde_json::Value = read_peer_frame(&mut tls).await?;
+                let first: serde_json::Value = read_peer_handshake_frame(&mut tls).await?;
                 if first.get("message_type").and_then(serde_json::Value::as_str)
                     == Some("join_verification_challenge")
                 {
