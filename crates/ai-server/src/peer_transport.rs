@@ -106,20 +106,19 @@ pub fn exporter_context(
 /// Both peers obtain the same output for the same directed peer identities.
 /// The returned bytes are keying material: callers must not log or expose them.
 pub trait TlsExporter {
-    fn derive_exporter(&mut self, context: &[u8]) -> Result<[u8; TLS_EXPORTER_LEN], String>;
+    fn derive_exporter(&self, context: &[u8]) -> Result<[u8; TLS_EXPORTER_LEN], String>;
 }
 
 impl<S> TlsExporter for tokio_rustls::client::TlsStream<S> {
     fn derive_exporter(&mut self, context: &[u8]) -> Result<[u8; TLS_EXPORTER_LEN], String> {
-        let (_, connection) = self.get_mut();
-        let exporter = connection
-            .exporter()
-            .map_err(|error| format!("TLS exporter unavailable: {error}"))?;
-        let mut output = [0u8; TLS_EXPORTER_LEN];
-        exporter
-            .derive(TLS_EXPORTER_LABEL, Some(context), &mut output)
-            .map_err(|error| format!("TLS exporter derivation failed: {error}"))?;
-        Ok(output)
+        let (_, connection) = self.get_ref();
+        connection
+            .export_keying_material(
+                [0u8; TLS_EXPORTER_LEN],
+                TLS_EXPORTER_LABEL,
+                Some(context),
+            )
+            .map_err(|error| format!("TLS exporter derivation failed: {error}"))
     }
 }
 
@@ -140,7 +139,7 @@ impl<S> TlsExporter for tokio_rustls::server::TlsStream<S> {
 /// Derive channel-binding material from a completed live TLS connection.
 /// Both peers obtain the same output for the same directed peer identities.
 pub fn exporter_binding<T: TlsExporter>(
-    stream: &mut T,
+    stream: &T,
     initiator_peer_id: &str,
     responder_peer_id: &str,
 ) -> Result<[u8; TLS_EXPORTER_LEN], String> {
@@ -191,7 +190,7 @@ where
     if peer.status != PeerStatus::Approved {
         return Err("only an approved peer can be authenticated".into());
     }
-    let binding = exporter_binding(&mut stream, local_peer_id, &peer.peer_id)?;
+    let binding = exporter_binding(&stream, local_peer_id, &peer.peer_id)?;
     let challenge = sessions.issue_challenge(local_peer_id, local_signer, peer, now)?;
     write_frame(&mut stream, &challenge).await?;
     let response: ChannelBoundPeerProof = read_frame(&mut stream).await?;
@@ -281,7 +280,7 @@ where
     if challenger.status != PeerStatus::Approved {
         return Err("challenge issuer is not approved".into());
     }
-    let binding = exporter_binding(&mut stream, &challenge.challenger_id, local_peer_id)?;
+    let binding = exporter_binding(&stream, &challenge.challenger_id, local_peer_id)?;
     let proof = PeerAuthenticator::respond_to_challenge(
         &challenge,
         local_peer_id,
@@ -377,7 +376,7 @@ mod tests {
             .unwrap();
 
         let mut roots = RootCertStore::empty();
-        roots.add(certificate).unwrap();
+        roots.add(certificate.clone()).unwrap();
         let client = ClientConfig::builder_with_provider(hybrid_crypto_provider())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
@@ -399,11 +398,11 @@ mod tests {
         let client = connector.connect(server_name, client_io).await.unwrap();
         let server = server.await.unwrap();
 
-        let client_binding = exporter_binding(&mut client, "node-a", "node-b").unwrap();
-        let server_binding = exporter_binding(&mut server, "node-a", "node-b").unwrap();
+        let client_binding = exporter_binding(&client, "node-a", "node-b").unwrap();
+        let server_binding = exporter_binding(&server, "node-a", "node-b").unwrap();
         assert_eq!(client_binding, server_binding);
 
-        let different_direction = exporter_binding(&mut client, "node-b", "node-a").unwrap();
+        let different_direction = exporter_binding(&client, "node-b", "node-a").unwrap();
         assert_ne!(client_binding, different_direction);
     }
 
