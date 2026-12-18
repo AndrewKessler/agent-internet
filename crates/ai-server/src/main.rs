@@ -1664,13 +1664,7 @@ mod tests {
         assert!(actions.contains(&"peer_status_changed"));
         assert!(actions.contains(&"peer_retry_requested"));
 
-        let (status, _) = send(
-            router,
-            "GET",
-            "/v1/admin/peer-audit".into(),
-            None,
-        )
-        .await;
+        let (status, _) = send(router, "GET", "/v1/admin/peer-audit".into(), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
