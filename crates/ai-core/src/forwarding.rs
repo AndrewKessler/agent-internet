@@ -167,13 +167,6 @@ impl SignedRouteEnvelope {
     }
 }
 
-fn decode_hex<const N: usize>(value: &str, label: &str) -> Result<[u8; N], String> {
-    let bytes = hex::decode(value).map_err(|_| format!("{label} must be hexadecimal"))?;
-    bytes
-        .try_into()
-        .map_err(|_| format!("{label} must be exactly {} bytes", N))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
