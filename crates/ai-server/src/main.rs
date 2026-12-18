@@ -806,9 +806,9 @@ async fn create_local_route(
         .apply_announcement(&signed, timestamp)
         .map_err(|message| error(StatusCode::CONFLICT, message))?;
     let status = match update {
-        ai_core::route_table::RouteUpdate::Inserted => StatusCode::CREATED,
-        route_table::RouteUpdate::Updated => StatusCode::OK,
-        route_table::RouteUpdate::Withdrawn => StatusCode::CONFLICT,
+        ai_core::ai_core::route_table::RouteUpdate::Inserted => StatusCode::CREATED,
+        ai_core::route_table::RouteUpdate::Updated => StatusCode::OK,
+        ai_core::route_table::RouteUpdate::Withdrawn => StatusCode::CONFLICT,
     };
     Ok((status, Json(signed)))
 }
@@ -1141,6 +1141,80 @@ mod tests {
             serde_json::from_slice(&bytes).unwrap()
         };
         (status, value)
+    }
+
+    #[tokio::test]
+    async fn local_route_api_publishes_resolves_and_withdraws_signed_routes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("local-routes.sqlite3");
+        let token = "local-route-admin-token-with-more-than-32-characters";
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let signer =
+            PeerSigningKey::from_secret(&registry, "ed25519", vec![0x61; 32]).unwrap();
+        let state = AppState::open_with_peer_crypto(
+            &path,
+            Some(token.into()),
+            Some("node-local".into()),
+            Some(signer),
+            registry,
+        )
+        .unwrap();
+        let router = app(state);
+        let request = serde_json::json!({
+            "service_name": "weather.lookup",
+            "endpoint": "https://weather.example.test/mcp",
+            "capabilities": ["weather"],
+            "constraints": {"region": "global"},
+            "ttl_secs": 3600
+        });
+        let (status, created) = send_bearer(
+            router.clone(),
+            "POST",
+            "/v1/admin/routes".into(),
+            token,
+            Some(request),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let signed: SignedRouteAnnouncement = serde_json::from_value(created).unwrap();
+        assert_eq!(signed.announcement.origin_id, "node-local");
+        signed.verify().unwrap();
+
+        let (status, resolved) = send(
+            router.clone(),
+            "GET",
+            "/v1/routes/resolve?service_name=weather.lookup".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(resolved.as_array().unwrap().len(), 1);
+
+        let (status, withdrawn) = send_bearer(
+            router.clone(),
+            "POST",
+            format!(
+                "/v1/admin/routes/{}/withdraw",
+                signed.announcement.route_id
+            ),
+            token,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let signed_withdrawal: SignedRouteWithdrawal =
+            serde_json::from_value(withdrawn).unwrap();
+        signed_withdrawal.verify().unwrap();
+
+        let (status, resolved) = send(
+            router,
+            "GET",
+            "/v1/routes/resolve?service_name=weather.lookup".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(resolved.as_array().unwrap().is_empty());
     }
 
     #[tokio::test]
