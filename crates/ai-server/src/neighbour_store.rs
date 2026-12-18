@@ -83,6 +83,36 @@ impl NeighbourStore {
         Ok(())
     }
 
+    /// Clear retry backoff for an operator-requested recovery attempt.
+    /// This never activates a neighbour or performs network I/O; the normal
+    /// sync loop may select the peer on its next refresh if it remains eligible.
+    pub fn request_retry(&self, peer_id: &str, now: i64) -> Result<NeighbourRecord, String> {
+        let mut db = self.db.lock()
+            .map_err(|_| "neighbour database lock poisoned".to_string())?;
+        let transaction = db.transaction().map_err(|error| error.to_string())?;
+        let active: bool = transaction.query_row(
+            "SELECT active FROM peer_neighbours WHERE peer_id = ?1",
+            [peer_id],
+            |row| row.get::<_, i64>(0).map(|value| value != 0),
+        ).optional().map_err(|error| error.to_string())?.unwrap_or(false);
+        if active {
+            return Err("peer is already an active neighbour".into());
+        }
+        transaction.execute(
+            "INSERT INTO peer_neighbours
+             (peer_id, active, consecutive_failures, next_attempt_at)
+             VALUES (?1, 0, 0, ?2)
+             ON CONFLICT(peer_id) DO UPDATE SET
+                consecutive_failures = 0,
+                next_attempt_at = ?2",
+            params![peer_id, now],
+        ).map_err(|error| error.to_string())?;
+        transaction.commit().map_err(|error| error.to_string())?;
+        drop(db);
+        self.get(peer_id)?
+            .ok_or_else(|| "neighbour record disappeared after retry request".into())
+    }
+
     pub fn record_success(&self, peer_id: &str, now: i64) -> Result<bool, String> {
         let mut db = self
             .db
@@ -327,6 +357,33 @@ mod tests {
             created_at: 1,
             updated_at: 1,
         }
+    }
+
+    #[test]
+    fn operator_retry_clears_backoff_without_activating_neighbour() {
+        let directory = tempdir().unwrap();
+        let store = NeighbourStore::open(&directory.path().join("retry.sqlite3")).unwrap();
+        store.record_failure("node-b", 100, "timeout").unwrap();
+        store.record_failure("node-b", 110, "timeout").unwrap();
+        store.record_failure("node-b", 120, "timeout").unwrap();
+
+        let retry = store.request_retry("node-b", 125).unwrap();
+        assert!(!retry.active);
+        assert_eq!(retry.consecutive_failures, 0);
+        assert_eq!(retry.next_attempt_at, 125);
+        assert_eq!(retry.last_error.as_deref(), Some("timeout"));
+    }
+
+    #[test]
+    fn operator_retry_does_not_deactivate_an_active_neighbour() {
+        let directory = tempdir().unwrap();
+        let store = NeighbourStore::open(&directory.path().join("active-retry.sqlite3")).unwrap();
+        let mut approved = peer("node-b", PeerStatus::Approved);
+        approved.permissions.export_routes = true;
+        store.refresh(&[approved], "node-a", 100).unwrap();
+        assert!(store.get("node-b").unwrap().unwrap().active);
+        assert!(store.request_retry("node-b", 101).unwrap_err().contains("already active"));
+        assert!(store.get("node-b").unwrap().unwrap().active);
     }
 
     #[test]
