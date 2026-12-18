@@ -1,3 +1,4 @@
+mod federated_resolution;
 mod neighbour_store;
 mod peer_sessions;
 mod peer_store;
