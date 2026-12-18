@@ -11,6 +11,14 @@ pub const MAX_IN_FLIGHT_FEDERATED_REQUESTS: usize = 128;
 pub const MAX_WAITERS_PER_FEDERATED_REQUEST: usize = 32;
 pub const MAX_CACHED_FEDERATED_RESPONSES: usize = 256;
 pub const COMPLETED_RESPONSE_CACHE_TTL_MS: i64 = 2_000;
+/// Per-authenticated-peer burst capacity for inbound federated lookups.
+pub const PEER_RESOLVE_BURST_CAPACITY: u32 = 20;
+/// Token refill rate: one lookup token per second.
+pub const PEER_RESOLVE_REFILL_INTERVAL_MS: i64 = 1_000;
+/// Idle peer buckets are discarded after this interval.
+pub const PEER_RESOLVE_BUCKET_IDLE_TTL_MS: i64 = 600_000;
+/// The bucket map is bounded independently of the configured peer registry.
+pub const MAX_PEER_RESOLVE_BUCKETS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoordinatorError {
@@ -80,6 +88,13 @@ struct State {
     // Store the expiry alongside the ID so stale queue entries cannot evict
     // a newer cache entry if an ID is reused after its previous entry expires.
     completed_order: VecDeque<(Uuid, i64)>,
+    peer_buckets: HashMap<String, PeerTokenBucket>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PeerTokenBucket {
+    tokens: u32,
+    updated_at_ms: i64,
 }
 
 struct InFlight {
@@ -161,6 +176,58 @@ impl FederatedResolveCoordinator {
             request,
             completed: false,
         }))
+    }
+
+    /// Apply a token-bucket limit to one authenticated inbound peer.
+    ///
+    /// The bucket map is bounded and idle entries expire, preventing peer IDs
+    /// from creating unbounded rate-limit state. A false result means the
+    /// caller should reject this request without starting federated work.
+    pub fn allow_peer_request(
+        &self,
+        peer_id: &str,
+        now_ms: i64,
+    ) -> Result<bool, CoordinatorError> {
+        let mut state = self
+            .inner
+            .lock()
+            .map_err(|_| CoordinatorError::LockPoisoned)?;
+
+        state.peer_buckets.retain(|_, bucket| {
+            now_ms.saturating_sub(bucket.updated_at_ms) <= PEER_RESOLVE_BUCKET_IDLE_TTL_MS
+        });
+
+        if !state.peer_buckets.contains_key(peer_id) {
+            if state.peer_buckets.len() >= MAX_PEER_RESOLVE_BUCKETS {
+                return Ok(false);
+            }
+            state.peer_buckets.insert(
+                peer_id.to_string(),
+                PeerTokenBucket {
+                    tokens: PEER_RESOLVE_BURST_CAPACITY,
+                    updated_at_ms: now_ms,
+                },
+            );
+        }
+
+        let bucket = state.peer_buckets.get_mut(peer_id).expect("bucket inserted");
+        let elapsed_ms = now_ms.saturating_sub(bucket.updated_at_ms).max(0);
+        let refill = (elapsed_ms / PEER_RESOLVE_REFILL_INTERVAL_MS) as u32;
+        bucket.tokens = bucket
+            .tokens
+            .saturating_add(refill)
+            .min(PEER_RESOLVE_BURST_CAPACITY);
+        if refill > 0 {
+            bucket.updated_at_ms = bucket.updated_at_ms.saturating_add(
+                i64::from(refill).saturating_mul(PEER_RESOLVE_REFILL_INTERVAL_MS),
+            );
+        }
+
+        if bucket.tokens == 0 {
+            return Ok(false);
+        }
+        bucket.tokens -= 1;
+        Ok(true)
     }
 
     pub fn in_flight_count(&self) -> Result<usize, CoordinatorError> {
@@ -499,6 +566,55 @@ mod tests {
             Some(CoordinatorError::WaiterCapacityExceeded)
         );
         assert_eq!(waiters.len(), MAX_WAITERS_PER_FEDERATED_REQUEST);
+    }
+
+    #[test]
+    fn peer_rate_limit_allows_burst_then_refills_at_one_per_second() {
+        let coordinator = FederatedResolveCoordinator::new();
+        let start = 10_000;
+
+        for _ in 0..PEER_RESOLVE_BURST_CAPACITY {
+            assert!(coordinator.allow_peer_request("peer-a", start).unwrap());
+        }
+        assert!(!coordinator.allow_peer_request("peer-a", start).unwrap());
+        assert!(coordinator
+            .allow_peer_request("peer-a", start + PEER_RESOLVE_REFILL_INTERVAL_MS)
+            .unwrap());
+        assert!(!coordinator
+            .allow_peer_request("peer-a", start + PEER_RESOLVE_REFILL_INTERVAL_MS)
+            .unwrap());
+    }
+
+    #[test]
+    fn peer_rate_limits_are_isolated_and_idle_buckets_expire() {
+        let coordinator = FederatedResolveCoordinator::new();
+        let start = 20_000;
+
+        for _ in 0..PEER_RESOLVE_BURST_CAPACITY {
+            assert!(coordinator.allow_peer_request("peer-a", start).unwrap());
+        }
+        assert!(!coordinator.allow_peer_request("peer-a", start).unwrap());
+        assert!(coordinator.allow_peer_request("peer-b", start).unwrap());
+
+        let later = start + PEER_RESOLVE_BUCKET_IDLE_TTL_MS + 1;
+        assert!(coordinator.allow_peer_request("peer-c", later).unwrap());
+        assert_eq!(
+            coordinator.inner.lock().unwrap().peer_buckets.len(),
+            1
+        );
+    }
+
+    #[test]
+    fn peer_rate_limit_bucket_count_is_bounded() {
+        let coordinator = FederatedResolveCoordinator::new();
+        for index in 0..MAX_PEER_RESOLVE_BUCKETS {
+            assert!(coordinator
+                .allow_peer_request(&format!("peer-{index}"), 30_000)
+                .unwrap());
+        }
+        assert!(!coordinator
+            .allow_peer_request("one-too-many", 30_000)
+            .unwrap());
     }
 
     #[test]
