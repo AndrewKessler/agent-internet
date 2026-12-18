@@ -1,9 +1,9 @@
 //! Versioned, explicitly tagged messages carried by authenticated peer channels.
 
+use crate::route_exchange::{RouteExchangeAck, RouteExchangeBatch};
+
 use ai_core::federated_resolution::{FederatedResolveRequest, FederatedResolveResponse};
 use serde::{Deserialize, Serialize};
-
-use crate::route_exchange::{RouteExchangeAck, RouteExchangeBatch};
 
 /// The outer discriminator prevents a peer from interpreting one protocol
 /// operation as another as additional peer services are introduced.
