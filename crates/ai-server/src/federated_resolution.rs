@@ -440,28 +440,25 @@ mod tests {
         );
     }
 
-    #[test]
-    fn expired_in_flight_requests_are_pruned_and_waiters_notified() {
+    #[tokio::test]
+    async fn expired_in_flight_requests_are_pruned_and_waiters_notified() {
         let coordinator = FederatedResolveCoordinator::new();
         let now_ms = unix_now_ms();
         let request = request(now_ms);
 
-        let waiter = match coordinator.begin(request.clone(), now_ms).unwrap() {
-            BeginResult::Leader(lease) => {
-                let waiter = match coordinator.begin(request.clone(), now_ms + 1).unwrap() {
-                    BeginResult::Waiter(waiter) => waiter,
-                    _ => panic!("expected waiter"),
-                };
-                drop(lease);
-                waiter
-            }
+        let _leader = match coordinator.begin(request.clone(), now_ms).unwrap() {
+            BeginResult::Leader(lease) => lease,
             _ => panic!("expected leader"),
         };
+        let waiter = match coordinator.begin(request.clone(), now_ms + 1).unwrap() {
+            BeginResult::Waiter(waiter) => waiter,
+            _ => panic!("expected waiter"),
+        };
 
-        assert!(matches!(
-            waiter.wait().await,
-            Err(WaitError::LeaderAbandoned)
-        ));
+        coordinator.prune(request.deadline_at_ms).unwrap();
+
+        assert_eq!(coordinator.in_flight_count().unwrap(), 0);
+        assert!(matches!(waiter.wait().await, Err(WaitError::Expired)));
     }
 
     #[test]
