@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed M3 design. This document records the security boundaries and initial resource policies to guide implementation. The numeric limits below are conservative beta defaults for measurement, not protocol constants.
+M3 implementation is in progress. The core peer lifecycle and one-time challenge-response primitives are implemented. The server now has SQLite-backed peer records, bearer-token-protected operator peer controls, and durable route announcement/withdrawal storage with sequence tombstones. These are persistence and control-plane foundations: transport-bound authenticated sessions, route-exchange handlers, quota enforcement, neighbour management, and federated resolution are still outstanding. The numeric limits below are conservative beta defaults for measurement, not protocol constants.
 
 ## 1. Scope and terminology
 
@@ -161,10 +161,10 @@ A node should not need a complete copy of global membership or every service rou
 
 ## 7. Implementation sequence
 
-1. Persist peer records and lifecycle state; add operator-authenticated peer-management controls.
+1. Persist peer records and lifecycle state; add operator-authenticated peer-management controls. (SQLite persistence and an initial single-token operator API are implemented; production credential management and multi-operator controls remain open.)
 2. Bind the implemented challenge-response proof to network transport and authenticated sessions.
 3. Enforce route-import permission and per-peer/global quotas at the route-table boundary.
-4. Add persistent route state and withdrawal tombstones.
+4. Add persistent route state and withdrawal tombstones. (The SQLite storage primitive is implemented and initialized by the server; it is not yet connected to peer exchange or federated resolution.)
 5. Implement bounded neighbour selection and liveness.
 6. Add incremental exchange and summaries.
 7. Add bounded on-demand federated resolution.
