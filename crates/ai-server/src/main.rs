@@ -614,15 +614,24 @@ async fn complete_peer_session(
 }
 
 
+#[derive(Debug, Serialize)]
+struct PeerHandshakeResponse {
+    proof: ai_core::peer::PeerProof,
+    session: peer_sessions::PeerSessionCredential,
+}
+
 async fn respond_to_peer_challenge(
     State(state): State<AppState>,
     Json(challenge): Json<ai_core::peer::PeerChallenge>,
-) -> Result<Json<ai_core::peer::PeerProof>, (StatusCode, Json<ErrorResponse>)> {
+) -> Result<Json<PeerHandshakeResponse>, (StatusCode, Json<ErrorResponse>)> {
     let local_id = state.node_id.as_deref().ok_or_else(|| {
         error(StatusCode::SERVICE_UNAVAILABLE, "NODE_ID must be configured")
     })?;
     let signer = state.local_signer.as_deref().ok_or_else(|| {
-        error(StatusCode::SERVICE_UNAVAILABLE, "NODE_PRIVATE_KEY_PATH must be configured")
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NODE_PRIVATE_KEY_PATH must be configured",
+        )
     })?;
     let challenger = state
         .peer_store
@@ -634,7 +643,7 @@ async fn respond_to_peer_challenge(
                 "challenge issuer is not a configured peer",
             )
         })?;
-    ai_core::peer::PeerAuthenticator::respond_to_challenge(
+    let proof = ai_core::peer::PeerAuthenticator::respond_to_challenge(
         &challenge,
         local_id,
         signer,
@@ -642,8 +651,12 @@ async fn respond_to_peer_challenge(
         &state.crypto_registry,
         now(),
     )
-    .map(Json)
-    .map_err(|message| error(StatusCode::UNAUTHORIZED, message))
+    .map_err(|message| error(StatusCode::UNAUTHORIZED, message))?;
+    let session = state
+        .peer_sessions
+        .issue_authenticated_session(&challenger, now())
+        .map_err(|message| error(StatusCode::FORBIDDEN, message))?;
+    Ok(Json(PeerHandshakeResponse { proof, session }))
 }
 
 async fn get_peer_session(
