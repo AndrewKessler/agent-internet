@@ -1,6 +1,10 @@
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
+use ml_dsa::{
+    signature::{Signer as MlDsaSigner, Verifier as MlDsaVerifier},
+    B32, KeyInit, MlDsa65, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey,
+    VerifyingKey as MlDsaVerifyingKey,
+};
 use std::{collections::HashMap, sync::Arc};
-use ml_dsa::{signature::{Signer as MlDsaSigner, Verifier as MlDsaVerifier}, B32, KeyInit, MlDsa65, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey, VerifyingKey as MlDsaVerifyingKey};
 use zeroize::Zeroize;
 
 /// Pluggable peer-signature backend. Algorithm identifiers are carried in
@@ -120,7 +124,6 @@ impl PeerSigningKey {
     }
 }
 
-
 /// RustCrypto implementation of FIPS 204 ML-DSA-65 (NIST security category 3).
 /// Private key material is represented by the 32-byte FIPS 204 seed.
 pub struct MlDsa65Provider;
@@ -154,12 +157,7 @@ impl PeerSignatureProvider for MlDsa65Provider {
         Ok(signature.encode().as_slice().to_vec())
     }
 
-    fn verify(
-        &self,
-        public_key: &[u8],
-        message: &[u8],
-        signature: &[u8],
-    ) -> Result<(), String> {
+    fn verify(&self, public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), String> {
         let verifying_key = MlDsaVerifyingKey::<MlDsa65>::new_from_slice(public_key)
             .map_err(|_| "invalid ML-DSA-65 public key encoding".to_string())?;
         let signature = MlDsaSignature::<MlDsa65>::try_from(signature)
@@ -226,16 +224,10 @@ mod tests {
         );
     }
 
-
     #[test]
     fn ml_dsa_65_provider_signs_verifies_and_rejects_tampering() {
         let registry = PeerCryptoRegistry::with_builtin_providers();
-        let key = PeerSigningKey::from_secret(
-            &registry,
-            "ml-dsa-65",
-            vec![0x42; 32],
-        )
-        .unwrap();
+        let key = PeerSigningKey::from_secret(&registry, "ml-dsa-65", vec![0x42; 32]).unwrap();
         let public_key = key.public_key().unwrap();
         let message = b"agent-internet-ml-dsa-65-test";
         let signature = key.sign(message).unwrap();
@@ -244,11 +236,19 @@ mod tests {
         assert_eq!(signature.len(), 3309);
         let provider = registry.provider("ml-dsa-65").unwrap();
         provider.verify(&public_key, message, &signature).unwrap();
-        assert!(provider.verify(&public_key, b"tampered", &signature).is_err());
+        assert!(
+            provider
+                .verify(&public_key, b"tampered", &signature)
+                .is_err()
+        );
 
         let mut bad_signature = signature;
         bad_signature[0] ^= 1;
-        assert!(provider.verify(&public_key, message, &bad_signature).is_err());
+        assert!(
+            provider
+                .verify(&public_key, message, &bad_signature)
+                .is_err()
+        );
     }
 
     #[test]
