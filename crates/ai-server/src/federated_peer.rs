@@ -968,6 +968,9 @@ mod network_tests {
         let neighbour_store_b = Arc::new(
             NeighbourStore::open(&directory.path().join("three-b-neighbours.sqlite3")).unwrap(),
         );
+        let membership_store_b = Arc::new(
+            MembershipStore::open(&directory.path().join("three-b-membership.sqlite3")).unwrap(),
+        );
         let neighbour_store_c = Arc::new(
             NeighbourStore::open(&directory.path().join("three-c-neighbours.sqlite3")).unwrap(),
         );
