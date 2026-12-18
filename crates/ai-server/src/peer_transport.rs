@@ -105,21 +105,56 @@ pub fn exporter_context(
 /// Derive channel-binding material from a completed live TLS connection.
 /// Both peers obtain the same output for the same directed peer identities.
 /// The returned bytes are keying material: callers must not log or expose them.
-pub fn exporter_binding<S>(
-    stream: &tokio_rustls::TlsStream<S>,
+trait TlsExporter {
+    fn derive_exporter(
+        &self,
+        context: &[u8],
+    ) -> Result<[u8; TLS_EXPORTER_LEN], String>;
+}
+
+impl<S> TlsExporter for tokio_rustls::client::TlsStream<S> {
+    fn derive_exporter(
+        &self,
+        context: &[u8],
+    ) -> Result<[u8; TLS_EXPORTER_LEN], String> {
+        let (_, connection) = self.get_ref();
+        let exporter = connection
+            .exporter()
+            .map_err(|error| format!("TLS exporter unavailable: {error}"))?;
+        let mut output = [0u8; TLS_EXPORTER_LEN];
+        exporter
+            .derive(TLS_EXPORTER_LABEL, Some(context), &mut output)
+            .map_err(|error| format!("TLS exporter derivation failed: {error}"))?;
+        Ok(output)
+    }
+}
+
+impl<S> TlsExporter for tokio_rustls::server::TlsStream<S> {
+    fn derive_exporter(
+        &self,
+        context: &[u8],
+    ) -> Result<[u8; TLS_EXPORTER_LEN], String> {
+        let (_, connection) = self.get_ref();
+        let exporter = connection
+            .exporter()
+            .map_err(|error| format!("TLS exporter unavailable: {error}"))?;
+        let mut output = [0u8; TLS_EXPORTER_LEN];
+        exporter
+            .derive(TLS_EXPORTER_LABEL, Some(context), &mut output)
+            .map_err(|error| format!("TLS exporter derivation failed: {error}"))?;
+        Ok(output)
+    }
+}
+
+/// Derive channel-binding material from a completed live TLS connection.
+/// Both peers obtain the same output for the same directed peer identities.
+pub fn exporter_binding<T: TlsExporter>(
+    stream: &T,
     initiator_peer_id: &str,
     responder_peer_id: &str,
 ) -> Result<[u8; TLS_EXPORTER_LEN], String> {
     let context = exporter_context(initiator_peer_id, responder_peer_id)?;
-    let (_, connection) = stream.get_ref();
-    let exporter = connection
-        .exporter()
-        .map_err(|error| format!("TLS exporter unavailable: {error}"))?;
-    let mut output = [0u8; TLS_EXPORTER_LEN];
-    exporter
-        .derive(TLS_EXPORTER_LABEL, Some(&context), &mut output)
-        .map_err(|error| format!("TLS exporter derivation failed: {error}"))?;
-    Ok(output)
+    stream.derive_exporter(&context)
 }
 
 const MAX_PEER_HANDSHAKE_FRAME_BYTES: usize = 64 * 1024;
@@ -128,13 +163,13 @@ const PEER_HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_secs(10);
 /// A peer identity authenticated on this particular live TLS stream.
 /// The stream is deliberately private so callers cannot substitute another
 /// connection while retaining the authenticated peer context.
-pub struct AuthenticatedPeerChannel<S> {
-    stream: tokio_rustls::TlsStream<S>,
+pub struct AuthenticatedPeerChannel<T> {
+    stream: T,
     peer_id: String,
     exporter_binding: [u8; TLS_EXPORTER_LEN],
 }
 
-impl<S> AuthenticatedPeerChannel<S> {
+impl<T> AuthenticatedPeerChannel<T> {
     pub fn peer_id(&self) -> &str {
         &self.peer_id
     }
@@ -143,7 +178,7 @@ impl<S> AuthenticatedPeerChannel<S> {
         &self.exporter_binding
     }
 
-    pub fn stream_mut(&mut self) -> &mut tokio_rustls::TlsStream<S> {
+    pub fn stream_mut(&mut self) -> &mut T {
         &mut self.stream
     }
 }
@@ -151,7 +186,7 @@ impl<S> AuthenticatedPeerChannel<S> {
 /// Initiate mutual application-identity authentication over an already
 /// established, certificate-validated hybrid TLS connection.
 pub async fn initiate_peer_handshake<S>(
-    mut stream: tokio_rustls::TlsStream<S>,
+    mut stream: tokio_rustls::client::TlsStream<S>,
     local_peer_id: &str,
     local_signer: &PeerSigningKey,
     peer: &PeerRecord,
@@ -188,7 +223,7 @@ pub async fn connect_and_authenticate_peer(
     crypto_registry: &PeerCryptoRegistry,
     client_config: Arc<ClientConfig>,
     now: i64,
-) -> Result<AuthenticatedPeerChannel<TcpStream>, String> {
+) -> Result<AuthenticatedPeerChannel<tokio_rustls::client::TlsStream<TcpStream>>, String> {
     if peer.status != PeerStatus::Approved {
         return Err("only an approved peer can be contacted".into());
     }
@@ -235,7 +270,7 @@ pub async fn connect_and_authenticate_peer(
 /// exist in local peer configuration and be approved. Authentication is
 /// bound to the exporter of this exact TLS stream.
 pub async fn respond_peer_handshake<S>(
-    mut stream: tokio_rustls::TlsStream<S>,
+    mut stream: tokio_rustls::server::TlsStream<S>,
     local_peer_id: &str,
     local_signer: &PeerSigningKey,
     peer_store: &PeerStore,
@@ -338,7 +373,7 @@ mod tests {
     ) {
         let certified = generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let certificate = certified.cert.der().clone();
-        let key = PrivateKeyDer::try_from(certified.key_pair.serialize_der()).unwrap();
+        let key = PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
 
         let server = ServerConfig::builder_with_provider(hybrid_crypto_provider())
             .with_protocol_versions(&[&rustls::version::TLS13])
