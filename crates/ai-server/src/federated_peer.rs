@@ -97,6 +97,8 @@ async fn resolve_inbound_request(
     if requester.status != PeerStatus::Approved || !requester.permissions.export_routes {
         return Err("federated resolve requester is not approved to receive routes".into());
     }
+    let configured_peers = peer_store.list()?;
+    neighbour_store.refresh(&configured_peers, local_peer_id, unix_now_secs())?;
     if !neighbour_store
         .get(authenticated_peer_id)?
         .is_some_and(|record| record.active)
@@ -162,6 +164,8 @@ async fn execute_request(
 
     if local_candidates.is_empty() && forwarded.remaining_hops > 0 {
         if let Some(client_config) = client_config {
+            let configured_peers = peer_store.list()?;
+            neighbour_store.refresh(&configured_peers, local_peer_id, unix_now_secs())?;
             let active_ids = neighbour_store
                 .list()?
                 .into_iter()
@@ -179,6 +183,9 @@ async fn execute_request(
                 })
                 .collect::<Vec<_>>();
             peers.sort_by(|left, right| left.peer_id.cmp(&right.peer_id));
+            if peers.len() > MAX_FEDERATED_RESOLVE_FANOUT {
+                partial = true;
+            }
             peers.truncate(MAX_FEDERATED_RESOLVE_FANOUT);
 
             let mut pending = JoinSet::new();
@@ -233,26 +240,21 @@ async fn execute_request(
                                 &child_error.reason,
                             );
                         }
-                        let mut accepted_any = false;
                         for envelope in &response.routes {
-                            match route_store.apply_envelope(
+                            if let Err(reason) = route_store.apply_envelope(
                                 envelope,
                                 &current_peer,
                                 local_peer_id,
                                 &crypto_registry,
                                 unix_now_secs(),
                             ) {
-                                Ok(_) => accepted_any = true,
-                                Err(reason) => {
-                                    partial = true;
-                                    push_error(&mut neighbour_errors, &peer_id, &reason);
-                                }
+                                partial = true;
+                                push_error(&mut neighbour_errors, &peer_id, &reason);
                             }
                         }
                         if let Err(error) = neighbour_store.record_success(&peer_id, unix_now_secs()) {
                             eprintln!("Could not update federated neighbour success for {peer_id}: {error}");
                         }
-                        let _ = accepted_any;
                     }
                     Err(reason) => {
                         partial = true;
@@ -260,6 +262,8 @@ async fn execute_request(
                     }
                 }
             }
+        } else {
+            partial = true;
         }
     }
 
