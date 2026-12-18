@@ -2,7 +2,7 @@
 
 ## Status
 
-M3 implementation is in progress. The core peer lifecycle and challenge-response primitives are implemented. The server now has SQLite-backed peer records, bearer-token-protected operator peer controls, durable route announcement/withdrawal storage with sequence tombstones, a pluggable signature-provider interface, and a mutual application-level challenge-response handshake. Both nodes verify the other's signature and issue reciprocal five-minute in-memory session credentials. The server currently registers only the Ed25519 provider; a post-quantum provider is not yet implemented. The bearer credentials are not yet cryptographically bound to a TLS connection. Route-exchange handlers, quota enforcement, neighbour management, and federated resolution remain outstanding. The numeric limits below are conservative beta defaults for measurement, not protocol constants.
+M3 implementation is in progress. The core peer lifecycle and mutual challenge-response primitives are implemented, with reciprocal five-minute in-memory session credentials. The signature-provider registry supports Ed25519 and FIPS 204 ML-DSA-65, with a runtime allow-list and no algorithm negotiation fallback. Peer records, route announcements, withdrawals and forwarding hops carry signature algorithm identifiers; route and forwarding signatures can use ML-DSA-65. The RustCrypto ML-DSA implementation has not been independently audited. Bearer credentials are not yet cryptographically bound to a TLS connection. Route-exchange handlers, quota enforcement, neighbour management, and federated resolution remain outstanding. The numeric limits below are conservative beta defaults for measurement, not protocol constants.
 
 ## 1. Scope and terminology
 
@@ -162,7 +162,7 @@ A node should not need a complete copy of global membership or every service rou
 ## 7. Implementation sequence
 
 1. Persist peer records and lifecycle state; add operator-authenticated peer-management controls. (SQLite persistence and an initial single-token operator API are implemented; production credential management and multi-operator controls remain open.)
-2. Implemented mutual application-level challenge-response with reciprocal short-lived session credentials and a pluggable signature-provider registry. Remaining: outbound peer client and binding credentials to the authenticated transport/session.
+2. Implemented mutual application-level challenge-response with reciprocal short-lived session credentials. Ed25519 and ML-DSA-65 providers are available, with explicit runtime algorithm allow-listing; route announcement, withdrawal and forwarding signatures are algorithm-agile. Remaining: outbound peer client and binding credentials to the authenticated transport/session.
 3. Enforce route-import permission and per-peer/global quotas at the route-table boundary.
 4. Add persistent route state and withdrawal tombstones. (The SQLite storage primitive is implemented and initialized by the server; it is not yet connected to peer exchange or federated resolution.)
 5. Implement bounded neighbour selection and liveness.
