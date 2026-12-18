@@ -367,6 +367,15 @@ where
     read_frame_with_limit(stream, MAX_PEER_EXCHANGE_FRAME_BYTES).await
 }
 
+/// Read the first handshake frame with the smaller handshake-specific bound.
+pub async fn read_peer_handshake_frame<S, T>(stream: &mut S) -> Result<T, String>
+where
+    S: AsyncRead + Unpin,
+    T: serde::de::DeserializeOwned,
+{
+    read_frame_with_limit(stream, MAX_PEER_HANDSHAKE_FRAME_BYTES).await
+}
+
 async fn read_frame_with_limit<S, T>(stream: &mut S, max_bytes: usize) -> Result<T, String>
 where
     S: AsyncRead + Unpin,
