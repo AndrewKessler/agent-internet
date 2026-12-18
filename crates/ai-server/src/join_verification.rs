@@ -109,6 +109,9 @@ impl JoinVerificationChallenge {
             || self.target_peer_id.len() > 128
             || self.challenger_id == self.target_peer_id
             || self.nonce.len() != 64
+            || hex::decode(&self.nonce).map_or(true, |nonce| nonce.len() != 32)
+            || self.challenger_public_key.len() > 32_768
+            || self.signature.len() > 32_768
             || self.issued_at < 0
             || self.expires_at.saturating_sub(self.issued_at) != PEER_CHALLENGE_TTL_SECS
         {
@@ -287,7 +290,6 @@ pub async fn verify_candidate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ai_core::peer_crypto::PeerSigningKey;
     use ed25519_dalek::SigningKey;
     use rustls::{RootCertStore, pki_types::PrivateKeyDer};
     use tokio::{net::TcpListener, time::Duration};
