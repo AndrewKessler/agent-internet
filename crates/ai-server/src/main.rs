@@ -26,7 +26,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 struct AppState {
     db: Arc<Mutex<Connection>>,
-    _peer_store: peer_store::PeerStore,
+    _peer_store: Arc<peer_store::PeerStore>,
 }
 
 impl AppState {
@@ -53,7 +53,7 @@ impl AppState {
         let peer_store = peer_store::PeerStore::open(path)?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
-            _peer_store: peer_store,
+            _peer_store: Arc::new(peer_store),
         })
     }
 
