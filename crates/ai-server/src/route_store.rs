@@ -347,6 +347,63 @@ impl RouteStore {
         .collect()
     }
 
+    pub fn all_candidate_envelopes_for_peer(
+        &self,
+        now: i64,
+        limit: usize,
+        exclude_peer_id: &str,
+    ) -> Result<Vec<SignedRouteEnvelope>, String> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "route database lock poisoned".to_string())?;
+        let mut statement = db
+            .prepare(
+                "SELECT payload FROM route_state
+                 WHERE withdrawn = 0 AND expires_at > ?1 AND learned_from != ?2
+                 ORDER BY service_name, origin_id, route_id LIMIT ?3",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map(params![now, exclude_peer_id, limit as i64], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|error| error.to_string())?;
+        rows.map(|row| {
+            let payload = row.map_err(|error| error.to_string())?;
+            decode_envelope(&payload, now)
+        })
+        .collect()
+    }
+
+    pub fn local_withdrawals(
+        &self,
+        local_peer_id: &str,
+        limit: usize,
+    ) -> Result<Vec<SignedRouteWithdrawal>, String> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "route database lock poisoned".to_string())?;
+        let mut statement = db
+            .prepare(
+                "SELECT withdrawal_payload FROM route_state
+                 WHERE withdrawn = 1 AND origin_id = ?1 AND withdrawal_payload IS NOT NULL
+                 ORDER BY route_id LIMIT ?2",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map(params![local_peer_id, limit as i64], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|error| error.to_string())?;
+        rows.map(|row| {
+            let payload = row.map_err(|error| error.to_string())?;
+            serde_json::from_str(&payload).map_err(|error| error.to_string())
+        })
+        .collect()
+    }
+
     /// Invalidate all routes learned directly through a suspended or revoked
     /// peer. Sequence tombstones remain so stale announcements cannot revive them.
     pub fn invalidate_peer_routes(&self, peer_id: &str) -> Result<usize, String> {
