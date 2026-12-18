@@ -577,7 +577,18 @@ pub async fn run_peer_listener(
                     )
                     .await?;
                     let authenticated_peer_id = channel.peer_id().to_string();
-                    match handle_inbound_route_exchange(
+                    // Successful mutual authentication proves the peer is
+                    // reachable. Record that contact before processing its
+                    // application frame. A malformed or unauthorized request
+                    // is a protocol/policy error, not a liveness failure.
+                    if let Err(error) =
+                        neighbour_store.record_success(&authenticated_peer_id, unix_now())
+                    {
+                        eprintln!(
+                            "Could not update authenticated peer contact for {authenticated_peer_id}: {error}"
+                        );
+                    }
+                    handle_inbound_route_exchange(
                         channel,
                         peer_store,
                         route_store,
@@ -585,26 +596,12 @@ pub async fn run_peer_listener(
                         crypto_registry,
                         &local_peer_id,
                         local_signer,
-                        neighbour_store.clone(),
+                        neighbour_store,
                         sessions,
                         client_config,
                         coordinator,
                     )
                     .await
-                    {
-                        Ok(()) => {
-                            neighbour_store.record_success(&authenticated_peer_id, unix_now())?;
-                            Ok(())
-                        }
-                        Err(error) => {
-                            let _ = neighbour_store.record_failure(
-                                &authenticated_peer_id,
-                                unix_now(),
-                                &error,
-                            );
-                            Err(error)
-                        }
-                    }
                 }
             }
             .await;
