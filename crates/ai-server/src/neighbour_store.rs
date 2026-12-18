@@ -394,7 +394,7 @@ mod tests {
             store
                 .request_retry("node-b", 101)
                 .unwrap_err()
-                .contains("already active")
+                .contains("already an active")
         );
         assert!(store.get("node-b").unwrap().unwrap().active);
     }
