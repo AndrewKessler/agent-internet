@@ -333,16 +333,28 @@ pub async fn run_peer_listener(
                 )
                 .await?;
                 let authenticated_peer_id = channel.peer_id().to_string();
-                handle_inbound_route_exchange(
+                match handle_inbound_route_exchange(
                     channel,
                     &peer_store,
                     &route_store,
                     &crypto_registry,
                     &local_peer_id,
                 )
-                .await?;
-                neighbour_store.record_success(&authenticated_peer_id, unix_now())?;
-                Ok::<(), String>(())
+                .await
+                {
+                    Ok(()) => {
+                        neighbour_store.record_success(&authenticated_peer_id, unix_now())?;
+                        Ok(())
+                    }
+                    Err(error) => {
+                        let _ = neighbour_store.record_failure(
+                            &authenticated_peer_id,
+                            unix_now(),
+                            &error,
+                        );
+                        Err(error)
+                    }
+                }
             }
             .await;
             if let Err(error) = result {
