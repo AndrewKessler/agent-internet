@@ -110,15 +110,19 @@ impl RouteStore {
             return Err("peer is not approved to import routes".into());
         }
         envelope.validate_for(receiver_id, now)?;
-        let (advertiser_id, advertiser_algorithm, advertiser_key) =
-            envelope.immediate_advertiser();
+        let (advertiser_id, advertiser_algorithm, advertiser_key) = envelope.immediate_advertiser();
         if advertiser_id != peer.peer_id
             || advertiser_algorithm != peer.signature_algorithm
             || advertiser_key != peer.public_key
         {
             return Err("route immediate advertiser does not match the authenticated peer".into());
         }
-        registry.provider(&envelope.announcement.announcement.origin_signature_algorithm)?;
+        registry.provider(
+            &envelope
+                .announcement
+                .announcement
+                .origin_signature_algorithm,
+        )?;
         for hop in &envelope.hops {
             registry.provider(&hop.signature_algorithm)?;
         }
@@ -161,7 +165,13 @@ impl RouteStore {
             .map_err(|error| error.to_string())?;
 
         let update = match current {
-            Some((service_name, public_key, signature_algorithm, sequence, existing_advertiser)) => {
+            Some((
+                service_name,
+                public_key,
+                signature_algorithm,
+                sequence,
+                existing_advertiser,
+            )) => {
                 if service_name != route.service_name {
                     return Err("route ID cannot be reused for a different service".into());
                 }
@@ -171,7 +181,9 @@ impl RouteStore {
                     return Err("route origin signing key or algorithm cannot change".into());
                 }
                 if existing_advertiser != learned_from {
-                    return Err("route is already retained through a different immediate advertiser".into());
+                    return Err(
+                        "route is already retained through a different immediate advertiser".into(),
+                    );
                 }
                 if route.sequence <= sequence as u64 {
                     return Err("stale route announcement sequence".into());
@@ -440,7 +452,9 @@ impl RouteStore {
             || signed.withdrawal.origin_public_key != peer.public_key
             || signed.withdrawal.origin_signature_algorithm != peer.signature_algorithm
         {
-            return Err("only the configured route origin may withdraw it in this protocol version".into());
+            return Err(
+                "only the configured route origin may withdraw it in this protocol version".into(),
+            );
         }
         let db = self
             .db
@@ -449,13 +463,18 @@ impl RouteStore {
         let learned_from: Option<String> = db
             .query_row(
                 "SELECT learned_from FROM route_state WHERE route_id = ?1 AND origin_id = ?2",
-                params![signed.withdrawal.route_id.to_string(), signed.withdrawal.origin_id],
+                params![
+                    signed.withdrawal.route_id.to_string(),
+                    signed.withdrawal.origin_id
+                ],
                 |row| row.get(0),
             )
             .optional()
             .map_err(|error| error.to_string())?;
         if learned_from.as_deref() != Some(peer.peer_id.as_str()) {
-            return Err("withdrawal was not received from the peer that advertised this route".into());
+            return Err(
+                "withdrawal was not received from the peer that advertised this route".into(),
+            );
         }
         drop(db);
         self.apply_withdrawal(signed, now)
@@ -714,8 +733,8 @@ mod tests {
         let registry = PeerCryptoRegistry::with_builtin_providers();
         let store = RouteStore::open(&path).unwrap();
 
-        let first = SignedRouteEnvelope::from_origin(announcement(&origin_key, 101, 1, now))
-            .unwrap();
+        let first =
+            SignedRouteEnvelope::from_origin(announcement(&origin_key, 101, 1, now)).unwrap();
         assert_eq!(
             store
                 .apply_envelope(&first, &peer, "node-b", &registry, now)
@@ -741,9 +760,7 @@ mod tests {
                 .contains("quota")
         );
 
-        let forwarded_by_other = first
-            .append_hop("node-c", &other_key)
-            .unwrap();
+        let forwarded_by_other = first.append_hop("node-c", &other_key).unwrap();
         assert!(
             store
                 .apply_envelope(&forwarded_by_other, &peer, "node-b", &registry, now)
@@ -772,5 +789,4 @@ mod tests {
         assert!(store.candidates("weather.lookup", now).unwrap().is_empty());
         assert_eq!(store.retained_route_count().unwrap(), 1);
     }
-
 }
