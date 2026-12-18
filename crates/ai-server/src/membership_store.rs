@@ -10,7 +10,7 @@ use std::{collections::HashSet, path::Path, sync::Mutex};
 use url::Url;
 
 pub const MEMBERSHIP_GOSSIP_PROTOCOL_VERSION: u16 = 1;
-pub const MAX_MEMBERSHIP_CANDIDATES_PER_BATCH: usize = 16;
+pub const MAX_MEMBERSHIP_CANDIDATES_PER_BATCH: usize = 32;
 pub const MAX_STORED_MEMBERSHIP_CANDIDATES: usize = 256;
 pub const MEMBERSHIP_CANDIDATE_TTL_SECS: i64 = 24 * 60 * 60;
 
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn candidate_batch_limits_are_protocol_constants_and_store_is_bounded() {
-        assert_eq!(MAX_MEMBERSHIP_CANDIDATES_PER_BATCH, 16);
+        assert_eq!(MAX_MEMBERSHIP_CANDIDATES_PER_BATCH, 32);
         assert_eq!(MAX_STORED_MEMBERSHIP_CANDIDATES, 256);
     }
 }
