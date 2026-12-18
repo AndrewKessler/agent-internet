@@ -571,7 +571,10 @@ mod tests {
         );
 
         let pending = peer(&peer_key, PeerStatus::Pending);
-        assert!(auth.issue_challenge("node-a", &challenger(), &pending, 4_000).is_err());
+        assert!(
+            auth.issue_challenge("node-a", &challenger(), &pending, 4_000)
+                .is_err()
+        );
     }
 
     #[test]
