@@ -172,8 +172,11 @@ mod tests {
         let peer = peer(&key);
         let sessions = PeerSessions::new();
         let registry = PeerCryptoRegistry::with_ed25519();
-        let signer = PeerSigningKey::from_secret(&registry, "ed25519", [150u8; 32].to_vec()).unwrap();
-        let challenge = sessions.issue_challenge("node-a", &signer, &peer, 2_000).unwrap();
+        let signer =
+            PeerSigningKey::from_secret(&registry, "ed25519", [150u8; 32].to_vec()).unwrap();
+        let challenge = sessions
+            .issue_challenge("node-a", &signer, &peer, 2_000)
+            .unwrap();
         let proof = PeerProof::sign(&challenge, &key).unwrap();
         let credential = sessions.complete(&proof, &peer, &registry, 2_001).unwrap();
 
@@ -203,8 +206,11 @@ mod tests {
         let peer = peer(&key);
         let sessions = PeerSessions::new();
         let registry = PeerCryptoRegistry::with_ed25519();
-        let signer = PeerSigningKey::from_secret(&registry, "ed25519", [150u8; 32].to_vec()).unwrap();
-        let challenge = sessions.issue_challenge("node-a", &signer, &peer, 3_000).unwrap();
+        let signer =
+            PeerSigningKey::from_secret(&registry, "ed25519", [150u8; 32].to_vec()).unwrap();
+        let challenge = sessions
+            .issue_challenge("node-a", &signer, &peer, 3_000)
+            .unwrap();
         let proof = PeerProof::sign(&challenge, &key).unwrap();
         let credential = sessions.complete(&proof, &peer, &registry, 3_001).unwrap();
 
