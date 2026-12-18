@@ -52,46 +52,63 @@ impl PeerAuditStore {
             return Err("audit action is invalid".into());
         }
         let details = serde_json::to_string(&details).map_err(|error| error.to_string())?;
-        let mut db = self.db.lock().map_err(|_| "peer audit database lock poisoned".to_string())?;
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| "peer audit database lock poisoned".to_string())?;
         let transaction = db.transaction().map_err(|error| error.to_string())?;
-        transaction.execute(
-            "INSERT INTO peer_audit_events (peer_id, action, occurred_at, details)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![peer_id, action, occurred_at, details],
-        ).map_err(|error| error.to_string())?;
-        transaction.execute(
-            "DELETE FROM peer_audit_events
-             WHERE id NOT IN (
-                 SELECT id FROM peer_audit_events ORDER BY id DESC LIMIT ?1
-             )",
-            [MAX_AUDIT_EVENTS],
-        ).map_err(|error| error.to_string())?;
+        transaction
+            .execute(
+                "INSERT INTO peer_audit_events (peer_id, action, occurred_at, details)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![peer_id, action, occurred_at, details],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction
+            .execute(
+                "DELETE FROM peer_audit_events
+                 WHERE id NOT IN (
+                     SELECT id FROM peer_audit_events ORDER BY id DESC LIMIT ?1
+                 )",
+                [MAX_AUDIT_EVENTS],
+            )
+            .map_err(|error| error.to_string())?;
         transaction.commit().map_err(|error| error.to_string())
     }
 
     pub fn list(&self, limit: usize) -> Result<Vec<PeerAuditEvent>, String> {
         let limit = limit.clamp(1, MAX_AUDIT_LIMIT) as i64;
-        let db = self.db.lock().map_err(|_| "peer audit database lock poisoned".to_string())?;
-        let mut statement = db.prepare(
-            "SELECT id, peer_id, action, occurred_at, details
-             FROM peer_audit_events ORDER BY id DESC LIMIT ?1"
-        ).map_err(|error| error.to_string())?;
-        let rows = statement.query_map([limit], |row| {
-            let raw: String = row.get(4)?;
-            let details = serde_json::from_str(&raw).map_err(|error| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    4, rusqlite::types::Type::Text, Box::new(error)
-                )
-            })?;
-            Ok(PeerAuditEvent {
-                id: row.get(0)?,
-                peer_id: row.get(1)?,
-                action: row.get(2)?,
-                occurred_at: row.get(3)?,
-                details,
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "peer audit database lock poisoned".to_string())?;
+        let mut statement = db
+            .prepare(
+                "SELECT id, peer_id, action, occurred_at, details
+             FROM peer_audit_events ORDER BY id DESC LIMIT ?1",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([limit], |row| {
+                let raw: String = row.get(4)?;
+                let details = serde_json::from_str(&raw).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        4,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })?;
+                Ok(PeerAuditEvent {
+                    id: row.get(0)?,
+                    peer_id: row.get(1)?,
+                    action: row.get(2)?,
+                    occurred_at: row.get(3)?,
+                    details,
+                })
             })
-        }).map_err(|error| error.to_string())?;
-        rows.map(|row| row.map_err(|error| error.to_string())).collect()
+            .map_err(|error| error.to_string())?;
+        rows.map(|row| row.map_err(|error| error.to_string()))
+            .collect()
     }
 }
 
@@ -106,10 +123,22 @@ mod tests {
         let path = directory.path().join("audit.sqlite3");
         {
             let store = PeerAuditStore::open(&path).unwrap();
-            store.append("node-b", "peer_status_changed", 10,
-                serde_json::json!({"from":"pending","to":"approved"})).unwrap();
-            store.append("node-c", "peer_retry_requested", 11,
-                serde_json::json!({"next_attempt_at":11})).unwrap();
+            store
+                .append(
+                    "node-b",
+                    "peer_status_changed",
+                    10,
+                    serde_json::json!({"from":"pending","to":"approved"}),
+                )
+                .unwrap();
+            store
+                .append(
+                    "node-c",
+                    "peer_retry_requested",
+                    11,
+                    serde_json::json!({"next_attempt_at":11}),
+                )
+                .unwrap();
         }
         let reopened = PeerAuditStore::open(&path).unwrap();
         let events = reopened.list(1).unwrap();
