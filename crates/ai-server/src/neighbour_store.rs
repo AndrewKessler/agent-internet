@@ -213,9 +213,7 @@ impl NeighbourStore {
                 .iter()
                 .filter(|peer| eligible.contains(&peer.peer_id) && !active.contains(&peer.peer_id))
                 .filter(|peer| {
-                    self.get(&peer.peer_id)
-                        .ok()
-                        .flatten()
+                    self.get(&peer.peer_id)?
                         .is_none_or(|record| record.next_attempt_at <= now)
                 })
                 .collect();
