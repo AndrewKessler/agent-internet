@@ -1183,7 +1183,6 @@ async fn main() {
             state.peer_sessions.clone(),
             state.peer_store.clone(),
             state.route_store.clone(),
-            state.membership_store.clone(),
             state.neighbour_store.clone(),
             state.crypto_registry.clone(),
             client_config,
