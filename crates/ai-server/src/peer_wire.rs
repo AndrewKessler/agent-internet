@@ -62,7 +62,10 @@ mod tests {
             }
         });
         let decoded: PeerWireMessage = serde_json::from_value(request.clone()).unwrap();
-        assert!(matches!(decoded, PeerWireMessage::FederatedResolveRequest(_)));
+        assert!(matches!(
+            decoded,
+            PeerWireMessage::FederatedResolveRequest(_)
+        ));
         assert_eq!(
             serde_json::to_value(decoded).unwrap()["message_type"],
             "federated_resolve_request"
