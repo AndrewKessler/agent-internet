@@ -1763,6 +1763,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn network_overview_is_authenticated_local_and_read_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("network-overview.sqlite3");
+        let token = "network-overview-admin-token-with-more-than-32-characters";
+        let state = AppState::open_with_admin_token(&path, Some(token.into())).unwrap();
+        let key = SigningKey::from_bytes(&[177u8; 32]);
+        let peer = ai_core::peer::PeerRecord {
+            peer_id: "node-pending".into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: hex::encode(key.verifying_key().to_bytes()),
+            endpoint: "https://node-pending.example.test".into(),
+            status: ai_core::peer::PeerStatus::Pending,
+            permissions: Default::default(),
+            max_imported_routes: 100,
+            created_at: 100,
+            updated_at: 100,
+        };
+        state.peer_store.insert(&peer).unwrap();
+        let router = app(state.clone());
+
+        let (status, _) = send(router.clone(), "GET", "/v1/admin/network/overview".into(), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, overview) = send_bearer(
+            router.clone(),
+            "GET",
+            "/v1/admin/network/overview".into(),
+            token,
+            None,
+        ).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(overview["perspective"], "local_node_only");
+        assert_eq!(overview["peers"]["total"], 1);
+        assert_eq!(overview["peers"]["pending"], 1);
+        assert_eq!(overview["peers"]["approved"], 0);
+        assert_eq!(overview["neighbours"]["active"], 0);
+        assert_eq!(overview["neighbours"]["max_active"], neighbour_store::MAX_ACTIVE_NEIGHBOURS);
+        assert_eq!(overview["topology"][0]["peer_id"], "node-pending");
+        assert_eq!(overview["routes"]["active"], 0);
+
+        // A read-only report must not select or activate a neighbour.
+        assert!(state.neighbour_store.list().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn local_route_api_publishes_resolves_and_withdraws_signed_routes() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("local-routes.sqlite3");
