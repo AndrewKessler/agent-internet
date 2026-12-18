@@ -34,11 +34,19 @@ pub const MAX_ROUTE_ITEMS_PER_BATCH: usize = 10;
 pub const MAX_CONCURRENT_INBOUND_PEERS: usize = 8;
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 60;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", content = "offset", rename_all = "snake_case")]
+pub enum RouteExchangeCursor {
+    Announcements(usize),
+    Withdrawals(usize),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RouteExchangeBatch {
     pub protocol_version: u16,
     pub announcements: Vec<SignedRouteEnvelope>,
     pub withdrawals: Vec<SignedRouteWithdrawal>,
+    pub next_cursor: Option<RouteExchangeCursor>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,6 +58,7 @@ pub struct RejectedRouteItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RouteExchangeAck {
     pub protocol_version: u16,
+    pub next_cursor: Option<RouteExchangeCursor>,
     pub accepted_announcements: usize,
     pub rejected_announcements: Vec<RejectedRouteItem>,
     pub accepted_withdrawals: usize,
@@ -77,6 +86,7 @@ pub fn build_export_batch(
     local_signer: &PeerSigningKey,
     route_store: &RouteStore,
     now: i64,
+    cursor: Option<RouteExchangeCursor>,
 ) -> Result<RouteExchangeBatch, String> {
     if peer.status != PeerStatus::Approved || !peer.permissions.export_routes {
         return Err("peer is not approved to receive exported routes".into());
@@ -85,13 +95,42 @@ pub fn build_export_batch(
         return Err("invalid local or remote peer identity".into());
     }
 
-    let stored = route_store.all_candidate_envelopes_for_peer(
-        now,
-        MAX_ROUTE_ITEMS_PER_BATCH,
-        &peer.peer_id,
-    )?;
-    let mut announcements = Vec::with_capacity(stored.len());
-    for envelope in stored {
+    let (stored_announcements, stored_withdrawals, next_cursor) =
+        match cursor.unwrap_or(RouteExchangeCursor::Announcements(0)) {
+            RouteExchangeCursor::Announcements(offset) => {
+                let mut stored = route_store.all_candidate_envelopes_for_peer(
+                    now,
+                    MAX_ROUTE_ITEMS_PER_BATCH + 1,
+                    &peer.peer_id,
+                    offset,
+                )?;
+                let has_more = stored.len() > MAX_ROUTE_ITEMS_PER_BATCH;
+                stored.truncate(MAX_ROUTE_ITEMS_PER_BATCH);
+                let next = if has_more {
+                    Some(RouteExchangeCursor::Announcements(offset + stored.len()))
+                } else if !route_store.local_withdrawals(local_peer_id, 1, 0)?.is_empty() {
+                    Some(RouteExchangeCursor::Withdrawals(0))
+                } else {
+                    None
+                };
+                (stored, Vec::new(), next)
+            }
+            RouteExchangeCursor::Withdrawals(offset) => {
+                let mut withdrawals = route_store.local_withdrawals(
+                    local_peer_id,
+                    MAX_ROUTE_ITEMS_PER_BATCH + 1,
+                    offset,
+                )?;
+                let has_more = withdrawals.len() > MAX_ROUTE_ITEMS_PER_BATCH;
+                withdrawals.truncate(MAX_ROUTE_ITEMS_PER_BATCH);
+                let next = has_more
+                    .then_some(RouteExchangeCursor::Withdrawals(offset + withdrawals.len()));
+                (Vec::new(), withdrawals, next)
+            }
+        };
+
+    let mut announcements = Vec::with_capacity(stored_announcements.len());
+    for envelope in stored_announcements {
         if envelope.announcement.announcement.origin_id == local_peer_id {
             if envelope.announcement.announcement.origin_public_key
                 != local_signer.public_key_hex()?
@@ -111,12 +150,11 @@ pub fn build_export_batch(
         }
     }
 
-    let remaining = MAX_ROUTE_ITEMS_PER_BATCH.saturating_sub(announcements.len());
-    let withdrawals = route_store.local_withdrawals(local_peer_id, remaining)?;
     Ok(RouteExchangeBatch {
         protocol_version: ROUTE_EXCHANGE_PROTOCOL_VERSION,
         announcements,
-        withdrawals,
+        withdrawals: stored_withdrawals,
+        next_cursor,
     })
 }
 
@@ -142,6 +180,7 @@ pub fn apply_inbound_batch(
 
     let mut ack = RouteExchangeAck {
         protocol_version: ROUTE_EXCHANGE_PROTOCOL_VERSION,
+        next_cursor: batch.next_cursor.clone(),
         accepted_announcements: 0,
         rejected_announcements: Vec::new(),
         accepted_withdrawals: 0,
@@ -206,11 +245,12 @@ pub async fn sync_with_peer(
     crypto_registry: &PeerCryptoRegistry,
     client_config: Arc<rustls::ClientConfig>,
     now: i64,
+    cursor: Option<RouteExchangeCursor>,
 ) -> Result<RouteExchangeAck, String> {
     if peer.status != PeerStatus::Approved || !peer.permissions.export_routes {
         return Err("peer is not approved to receive exported routes".into());
     }
-    let batch = build_export_batch(peer, local_peer_id, local_signer, route_store, now)?;
+    let batch = build_export_batch(peer, local_peer_id, local_signer, route_store, now, cursor)?;
     let mut channel = connect_and_authenticate_peer(
         peer,
         local_peer_id,
@@ -302,6 +342,8 @@ pub async fn run_peer_sync_loop(
     sync_interval_secs: u64,
 ) {
     let mut ticker = interval(Duration::from_secs(sync_interval_secs.max(5)));
+    let mut cursors: std::collections::HashMap<String, Option<RouteExchangeCursor>> =
+        std::collections::HashMap::new();
     loop {
         ticker.tick().await;
         let peers = match peer_store.list() {
@@ -315,6 +357,7 @@ pub async fn run_peer_sync_loop(
             .into_iter()
             .filter(|peer| peer.status == PeerStatus::Approved && peer.permissions.export_routes)
         {
+            let cursor = cursors.get(&peer.peer_id).cloned().unwrap_or(None);
             let result = sync_with_peer(
                 &peer,
                 &local_peer_id,
@@ -324,10 +367,12 @@ pub async fn run_peer_sync_loop(
                 &crypto_registry,
                 client_config.clone(),
                 unix_now(),
+                cursor,
             )
             .await;
             match result {
                 Ok(ack) => {
+                    cursors.insert(peer.peer_id.clone(), ack.next_cursor.clone());
                     if ack.rejected_announcements.len() + ack.rejected_withdrawals.len() > 0 {
                         eprintln!(
                             "Route sync with {} accepted {}/{} announcements and {}/{} withdrawals",
@@ -410,6 +455,7 @@ mod tests {
             protocol_version: ROUTE_EXCHANGE_PROTOCOL_VERSION,
             announcements: vec![envelope],
             withdrawals: Vec::new(),
+            next_cursor: None,
         };
 
         let ack = apply_inbound_batch(
@@ -465,6 +511,7 @@ mod tests {
             &local_signer,
             &route_store,
             1_800_000_000,
+            None,
         )
         .unwrap();
         assert_eq!(batch.announcements.len(), 1);
@@ -502,6 +549,7 @@ mod tests {
                 };
                 MAX_ROUTE_ITEMS_PER_BATCH + 1
             ],
+            next_cursor: None,
         };
         assert!(oversized.validate_bounds().is_err());
 
