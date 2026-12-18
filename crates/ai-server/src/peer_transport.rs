@@ -127,7 +127,11 @@ mod tests {
     use rcgen::generate_simple_self_signed;
     use tokio::io::duplex;
 
-    fn test_configs() -> (Arc<ServerConfig>, Arc<ClientConfig>, CertificateDer<'static>) {
+    fn test_configs() -> (
+        Arc<ServerConfig>,
+        Arc<ClientConfig>,
+        CertificateDer<'static>,
+    ) {
         let certified = generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let certificate = certified.cert.der().clone();
         let key = PrivateKeyDer::try_from(certified.key_pair.serialize_der()).unwrap();
