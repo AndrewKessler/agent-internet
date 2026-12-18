@@ -510,24 +510,25 @@ async fn execute_request(
                     Err(reason) => {
                         partial = true;
                         push_error(&mut neighbour_errors, &peer_id, &reason);
+                        if let Err(store_error) =
+                            neighbour_store.record_failure(&peer_id, unix_now_secs(), &reason)
+                        {
+                            eprintln!(
+                                "Could not update federated neighbour failure for {peer_id}: {store_error}"
+                            );
+                        }
                     }
                 }
             }
-        } else {
-            partial = true;
         }
     }
 
-    let mut candidates = if local_candidates.is_empty() {
-        route_store
-            .candidate_envelopes(&request.service_name, unix_now_secs())?
-            .into_iter()
-            .filter(|route| route.immediate_advertiser().0 != upstream_peer_id)
-            .collect::<Vec<_>>()
+    let mut routes = if local_candidates.is_empty() {
+        route_store.candidate_envelopes(&request.service_name, unix_now_secs())?
     } else {
         local_candidates
     };
-    candidates.sort_by(|left, right| {
+    routes.sort_by(|left, right| {
         left.announcement
             .announcement
             .origin_id
@@ -539,14 +540,14 @@ async fn execute_request(
                     .cmp(&right.announcement.announcement.route_id)
             })
     });
-    candidates.dedup_by(|left, right| {
+    routes.dedup_by(|left, right| {
         left.announcement.announcement.route_id == right.announcement.announcement.route_id
             && left.announcement.announcement.origin_id == right.announcement.announcement.origin_id
     });
-    candidates.truncate(usize::from(request.max_results));
+    routes.truncate(usize::from(request.max_results));
 
-    let mut routes = Vec::with_capacity(candidates.len());
-    for envelope in candidates {
+    let mut forwarded_routes = Vec::with_capacity(routes.len());
+    for envelope in routes {
         if envelope.announcement.announcement.origin_id == local_peer_id {
             if envelope.announcement.announcement.origin_public_key
                 != local_signer.public_key_hex()?
@@ -559,11 +560,14 @@ async fn execute_request(
                 partial = true;
                 continue;
             }
-            routes.push(envelope);
+            forwarded_routes.push(envelope);
         } else {
             match envelope.append_hop_with(local_peer_id, &local_signer) {
-                Ok(forwarded_envelope) => routes.push(forwarded_envelope),
-                Err(_) => partial = true,
+                Ok(forwarded) => forwarded_routes.push(forwarded),
+                Err(reason) => {
+                    partial = true;
+                    push_error(&mut neighbour_errors, local_peer_id, &reason);
+                }
             }
         }
     }
@@ -573,7 +577,7 @@ async fn execute_request(
         request_id: request.request_id,
         responder_id: local_peer_id.to_string(),
         response_path: forwarded.visited_nodes,
-        routes,
+        routes: forwarded_routes,
         partial: partial || !neighbour_errors.is_empty(),
         neighbour_errors,
     };
@@ -588,39 +592,34 @@ async fn query_neighbour(
     sessions: Arc<PeerSessions>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     client_config: Arc<ClientConfig>,
-    request: FederatedResolveRequest,
+    request: ai_core::federated_resolution::FederatedResolveRequest,
 ) -> Result<FederatedResolveResponse, String> {
-    let remaining_ms = request.deadline_at_ms.saturating_sub(unix_now_ms());
-    if remaining_ms <= 0 {
-        return Err("federated request deadline expired".into());
-    }
-    let timeout_ms = remaining_ms.min(MAX_FEDERATED_NEIGHBOUR_TIMEOUT_MS as i64) as u64;
-    timeout(Duration::from_millis(timeout_ms), async {
-        let mut channel = connect_and_authenticate_peer(
-            &peer,
-            local_peer_id,
-            &local_signer,
-            &sessions,
-            &crypto_registry,
-            client_config,
-            unix_now_secs(),
-        )
-        .await?;
-        write_peer_frame(
-            channel.stream_mut(),
-            &PeerWireMessage::FederatedResolveRequest(request.clone()),
-        )
-        .await?;
-        let message: PeerWireMessage = read_peer_frame(channel.stream_mut()).await?;
-        let response = match message {
-            PeerWireMessage::FederatedResolveResponse(response) => response,
-            _ => {
-                return Err("peer returned the wrong message type for federated resolution".into());
-            }
-        };
-        response.validate_for_request(&request, &peer.peer_id)?;
-        Ok(response)
-    })
+    timeout(
+        Duration::from_millis(MAX_FEDERATED_NEIGHBOUR_TIMEOUT_MS),
+        async {
+            let mut channel = connect_and_authenticate_peer(
+                &peer,
+                local_peer_id,
+                &local_signer,
+                &sessions,
+                &crypto_registry,
+                client_config,
+                unix_now_secs(),
+            )
+            .await?;
+            write_peer_frame(
+                channel.stream_mut(),
+                &PeerWireMessage::FederatedResolveRequest(request.clone()),
+            )
+            .await?;
+            let message = read_peer_frame(channel.stream_mut()).await?;
+            let PeerWireMessage::FederatedResolveResponse(response) = message else {
+                return Err("peer returned an unexpected federated response".into());
+            };
+            response.validate_for_request(&request, &peer.peer_id)?;
+            Ok(response)
+        },
+    )
     .await
     .map_err(|_| "federated neighbour query timed out".to_string())?
 }
@@ -844,7 +843,7 @@ mod network_tests {
                 &server_signer,
                 &server_peer_store,
                 &server_registry,
-                now,
+                unix_now_secs(),
             )
             .await
             .unwrap();
@@ -882,7 +881,13 @@ mod network_tests {
 
         server_task.await.unwrap();
 
-        assert_eq!(response.routes.len(), 1);
+        assert_eq!(
+            response.routes.len(),
+            1,
+            "federated resolution returned no routes; partial={}, neighbour_errors={:?}",
+            response.partial,
+            response.neighbour_errors
+        );
         assert_eq!(
             response.routes[0].announcement.announcement.origin_id,
             "node-b"
@@ -898,5 +903,231 @@ mod network_tests {
             .unwrap();
         assert_eq!(imported.len(), 1);
         assert_eq!(imported[0].announcement.announcement.origin_id, "node-b");
+    }
+
+    /// Exercises recursive federation across A -> B -> C. The matching route
+    /// exists only on C; B must query C, validate/import the signed route, and
+    /// return a forwarding envelope to A over the authenticated A-B channel.
+    #[tokio::test]
+    async fn three_node_federation_resolves_a_route_from_a_transitive_peer() {
+        let directory = tempdir().unwrap();
+        let now = now_secs();
+        let registry = Arc::new(PeerCryptoRegistry::with_ed25519());
+        let signer_a =
+            Arc::new(PeerSigningKey::from_secret(&registry, "ed25519", vec![0x51; 32]).unwrap());
+        let signer_b =
+            Arc::new(PeerSigningKey::from_secret(&registry, "ed25519", vec![0x52; 32]).unwrap());
+        let signer_c =
+            Arc::new(PeerSigningKey::from_secret(&registry, "ed25519", vec![0x53; 32]).unwrap());
+
+        let listener_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address_b = listener_b.local_addr().unwrap();
+        let listener_c = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address_c = listener_c.local_addr().unwrap();
+
+        let peer_a_at_b = peer_record("node-a", &signer_a, "https://127.0.0.1:1".into());
+        let peer_b_at_a = peer_record(
+            "node-b",
+            &signer_b,
+            format!("https://127.0.0.1:{}", address_b.port()),
+        );
+        let peer_c_at_b = peer_record(
+            "node-c",
+            &signer_c,
+            format!("https://127.0.0.1:{}", address_c.port()),
+        );
+        let peer_b_at_c = peer_record("node-b", &signer_b, "https://127.0.0.1:2".into());
+
+        let peer_store_a =
+            Arc::new(PeerStore::open(&directory.path().join("three-a-peers.sqlite3")).unwrap());
+        let peer_store_b =
+            Arc::new(PeerStore::open(&directory.path().join("three-b-peers.sqlite3")).unwrap());
+        let peer_store_c =
+            Arc::new(PeerStore::open(&directory.path().join("three-c-peers.sqlite3")).unwrap());
+        peer_store_a.insert(&peer_b_at_a).unwrap();
+        peer_store_b.insert(&peer_a_at_b).unwrap();
+        peer_store_b.insert(&peer_c_at_b).unwrap();
+        peer_store_c.insert(&peer_b_at_c).unwrap();
+
+        let route_store_a =
+            Arc::new(RouteStore::open(&directory.path().join("three-a-routes.sqlite3")).unwrap());
+        let route_store_b =
+            Arc::new(RouteStore::open(&directory.path().join("three-b-routes.sqlite3")).unwrap());
+        let route_store_c =
+            Arc::new(RouteStore::open(&directory.path().join("three-c-routes.sqlite3")).unwrap());
+
+        let neighbour_store_a = Arc::new(
+            NeighbourStore::open(&directory.path().join("three-a-neighbours.sqlite3")).unwrap(),
+        );
+        let neighbour_store_b = Arc::new(
+            NeighbourStore::open(&directory.path().join("three-b-neighbours.sqlite3")).unwrap(),
+        );
+        let neighbour_store_c = Arc::new(
+            NeighbourStore::open(&directory.path().join("three-c-neighbours.sqlite3")).unwrap(),
+        );
+        neighbour_store_a
+            .refresh(std::slice::from_ref(&peer_b_at_a), "node-a", now)
+            .unwrap();
+        neighbour_store_b
+            .refresh(&[peer_a_at_b.clone(), peer_c_at_b.clone()], "node-b", now)
+            .unwrap();
+        neighbour_store_c
+            .refresh(std::slice::from_ref(&peer_b_at_c), "node-c", now)
+            .unwrap();
+
+        let announcement = RouteAnnouncement {
+            route_id: Uuid::new_v4(),
+            service_name: "weather.lookup".into(),
+            endpoint: "https://weather.example.test/mcp".into(),
+            capabilities: vec!["weather".into()],
+            constraints: serde_json::json!({"region":"global"}),
+            origin_id: "node-c".into(),
+            origin_signature_algorithm: signer_c.algorithm().into(),
+            origin_public_key: signer_c.public_key_hex().unwrap(),
+            sequence: 1,
+            issued_at: now,
+            expires_at: now + 3600,
+        };
+        let signed = SignedRouteAnnouncement::sign_with(announcement, &signer_c).unwrap();
+        route_store_c.apply_announcement(&signed, now).unwrap();
+
+        assert!(
+            route_store_a
+                .candidate_envelopes("weather.lookup", now)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            route_store_b
+                .candidate_envelopes("weather.lookup", now)
+                .unwrap()
+                .is_empty()
+        );
+
+        let (server_config, client_config) = test_tls_configs();
+        let sessions_b = Arc::new(PeerSessions::new());
+        let sessions_c = Arc::new(PeerSessions::new());
+        let coordinator_b = Arc::new(FederatedResolveCoordinator::new());
+        let coordinator_c = Arc::new(FederatedResolveCoordinator::new());
+
+        let c_peer_store = peer_store_c.clone();
+        let c_route_store = route_store_c.clone();
+        let c_neighbour_store = neighbour_store_c.clone();
+        let c_registry = registry.clone();
+        let c_signer = signer_c.clone();
+        let c_sessions = sessions_c.clone();
+        let c_coordinator = coordinator_c.clone();
+        let c_server_config = server_config.clone();
+        let c_client_config = client_config.clone();
+        let c_task = tokio::spawn(async move {
+            let (socket, _) = listener_c.accept().await.unwrap();
+            let tls = tls_acceptor(c_server_config).accept(socket).await.unwrap();
+            let channel = respond_peer_handshake(
+                tls,
+                "node-c",
+                &c_signer,
+                &c_peer_store,
+                &c_registry,
+                unix_now_secs(),
+            )
+            .await
+            .unwrap();
+            handle_inbound_route_exchange(
+                channel,
+                c_peer_store,
+                c_route_store,
+                c_registry,
+                "node-c",
+                c_signer,
+                c_neighbour_store,
+                c_sessions,
+                Some(c_client_config),
+                c_coordinator,
+            )
+            .await
+            .unwrap();
+        });
+
+        let b_peer_store = peer_store_b.clone();
+        let b_route_store = route_store_b.clone();
+        let b_neighbour_store = neighbour_store_b.clone();
+        let b_registry = registry.clone();
+        let b_signer = signer_b.clone();
+        let b_sessions = sessions_b.clone();
+        let b_coordinator = coordinator_b.clone();
+        let b_server_config = server_config.clone();
+        let b_client_config = client_config.clone();
+        let b_task = tokio::spawn(async move {
+            let (socket, _) = listener_b.accept().await.unwrap();
+            let tls = tls_acceptor(b_server_config).accept(socket).await.unwrap();
+            let channel = respond_peer_handshake(
+                tls,
+                "node-b",
+                &b_signer,
+                &b_peer_store,
+                &b_registry,
+                unix_now_secs(),
+            )
+            .await
+            .unwrap();
+            handle_inbound_route_exchange(
+                channel,
+                b_peer_store,
+                b_route_store,
+                b_registry,
+                "node-b",
+                b_signer,
+                b_neighbour_store,
+                b_sessions,
+                Some(b_client_config),
+                b_coordinator,
+            )
+            .await
+            .unwrap();
+        });
+
+        let response = resolve_from_origin(
+            "weather.lookup".into(),
+            10,
+            "node-a",
+            signer_a,
+            peer_store_a,
+            route_store_a.clone(),
+            neighbour_store_a,
+            Arc::new(PeerSessions::new()),
+            registry,
+            client_config,
+            Arc::new(FederatedResolveCoordinator::new()),
+        )
+        .await
+        .unwrap();
+
+        b_task.await.unwrap();
+        c_task.await.unwrap();
+
+        assert_eq!(response.routes.len(), 1);
+        let envelope = &response.routes[0];
+        assert_eq!(envelope.announcement.announcement.origin_id, "node-c");
+        assert_eq!(
+            envelope.announcement.announcement.service_name,
+            "weather.lookup"
+        );
+        envelope.verify().unwrap();
+
+        let imported = route_store_a
+            .candidate_envelopes("weather.lookup", now_secs())
+            .unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].announcement.announcement.origin_id, "node-c");
+        imported[0].verify().unwrap();
+
+        let node_b_imported = route_store_b
+            .candidate_envelopes("weather.lookup", now_secs())
+            .unwrap();
+        assert_eq!(node_b_imported.len(), 1);
+        assert_eq!(
+            node_b_imported[0].announcement.announcement.origin_id,
+            "node-c"
+        );
     }
 }
