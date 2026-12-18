@@ -410,7 +410,12 @@ mod tests {
 
         assert!(!store.record_success("node-a", 101).unwrap());
         assert!(!store.get("node-a").unwrap().unwrap().active);
-        assert!(store.refresh(&peers, "node-local", 102).unwrap().contains(&"node-a".into()));
+        assert!(
+            store
+                .refresh(&peers, "node-local", 102)
+                .unwrap()
+                .contains(&"node-a".into())
+        );
     }
 
     #[test]
@@ -432,7 +437,12 @@ mod tests {
         let restored = reopened.get("node-a").unwrap().unwrap();
         assert_eq!(restored.consecutive_failures, 3);
         assert_eq!(restored.next_attempt_at, 108);
-        assert!(reopened.refresh(&peers, "node-local", 107).unwrap().is_empty());
+        assert!(
+            reopened
+                .refresh(&peers, "node-local", 107)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             reopened.refresh(&peers, "node-local", 108).unwrap(),
             vec!["node-a"]
