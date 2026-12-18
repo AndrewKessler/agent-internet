@@ -1517,6 +1517,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn federated_route_endpoint_requires_node_identity_and_transport() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::open(&directory.path().join("registry.sqlite3")).unwrap();
+
+        let (status, body) = send(
+            app(state.clone()),
+            "GET",
+            "/v1/routes/resolve/federated?service_name=weather.lookup".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body["error"].as_str().unwrap().contains("NODE_ID"));
+
+        let (status, body) = send(
+            app(state),
+            "GET",
+            "/v1/routes/resolve/federated?service_name=".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains("service_name"));
+    }
+
+    #[tokio::test]
     async fn registry_api_persists_and_enforces_the_lifecycle() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("registry.sqlite3");
