@@ -1,8 +1,8 @@
 mod peer_sessions;
 mod peer_store;
 mod peer_transport;
-mod route_store;
 mod route_exchange;
+mod route_store;
 
 use ai_core::HealthResponse;
 use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
