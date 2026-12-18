@@ -279,7 +279,11 @@ mod tests {
 
         let mut overclaimed = response.clone();
         overclaimed.response_path = vec!["node-a".into(), "node-b".into(), "node-c".into()];
-        assert!(overclaimed.validate_for_request(&request, "node-c").is_err());
+        assert!(
+            overclaimed
+                .validate_for_request(&request, "node-c")
+                .is_err()
+        );
 
         let mut looped = response;
         looped.response_path = vec!["node-a".into(), "node-b".into(), "node-b".into()];
