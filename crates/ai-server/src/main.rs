@@ -583,7 +583,8 @@ async fn list_neighbours(
 async fn list_membership_candidates(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<Vec<membership_store::MembershipCandidateRecord>>, (StatusCode, Json<ErrorResponse>)> {
+) -> Result<Json<Vec<membership_store::MembershipCandidateRecord>>, (StatusCode, Json<ErrorResponse>)>
+{
     authorize_operator(&state, &headers)?;
     state
         .membership_store
@@ -1052,7 +1053,10 @@ fn app(state: AppState) -> Router {
         )
         .route("/v1/admin/peers", get(list_peers).post(create_peer))
         .route("/v1/admin/neighbours", get(list_neighbours))
-        .route("/v1/admin/membership/candidates", get(list_membership_candidates))
+        .route(
+            "/v1/admin/membership/candidates",
+            get(list_membership_candidates),
+        )
         .route("/v1/admin/peers/{peer_id}/status", put(set_peer_status))
         .route("/v1/peer/session/challenge", post(issue_peer_challenge))
         .route("/v1/peer/session/verify", post(complete_peer_session))
