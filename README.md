@@ -119,6 +119,12 @@ Optional `constraints` is a URL-encoded JSON object. Discovery matches the reque
 
 M2 deployment assets and the verified Contabo deployment record are in [deploy/README.md](deploy/README.md). The guide covers the dedicated systemd service, loopback-only API binding, Nginx reverse proxy, HTTPS via Certbot, daily SQLite backups, operational checks, updates and rollback.
 
+## M4.1 bootstrap and join
+
+M4.1 adds operator-pinned bootstrap peer configuration. Set `BOOTSTRAP_PEERS_PATH` to a JSON file containing explicitly approved peer identities and HTTPS peer endpoints. The server validates the complete file and loads new peers into its persistent peer store before starting peer networking. Repeated startup is idempotent; existing peer records are never overwritten, and pending, suspended, or revoked peers cannot be silently promoted by the bootstrap file.
+
+Bootstrap is not permissionless discovery: each side must explicitly approve and pin the other's signing identity. See [M4 bootstrap and join](docs/m4-bootstrap-and-join.md) for the file format and setup sequence.
+
 ## M3 federated routing
 
 M3 extends the registry toward a federation of independently operated Agent Internet nodes. Current implementation includes algorithm-agile signed route announcements and withdrawals, multi-candidate route state, forwarding-chain verification, peer lifecycle and permissions, persistent peer and route stores, mutual application-signature challenge-response, and an initial operator peer-management API.
