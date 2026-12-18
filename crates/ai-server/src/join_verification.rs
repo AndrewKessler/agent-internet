@@ -13,8 +13,12 @@ use ai_core::{
     peer_crypto::{PeerCryptoRegistry, PeerSigningKey},
 };
 use serde::{Deserialize, Serialize};
+use rustls::pki_types::ServerName;
 use std::sync::Arc;
-use tokio::{net::TcpStream, time::{Duration, timeout}};
+use tokio::{
+    net::TcpStream,
+    time::{Duration, timeout},
+};
 use rustls::pki_types::ServerName;
 use url::Url;
 use uuid::Uuid;
@@ -235,9 +239,18 @@ where
 {
     let binding = exporter_binding(&stream, &challenge.challenger_id, local_peer_id)?;
     let proof = JoinVerificationProof::respond(
-        &challenge, local_peer_id, local_signer, registry, &binding, now,
+        &challenge,
+        local_peer_id,
+        local_signer,
+        registry,
+        &binding,
+        now,
     )?;
-    write_peer_frame(&mut stream, &PeerWireMessage::JoinVerificationResponse(proof)).await
+    write_peer_frame(
+        &mut stream,
+        &PeerWireMessage::JoinVerificationResponse(proof),
+    )
+    .await
 }
 
 /// Operator-triggered outbound proof check against the exact endpoint and key
@@ -256,7 +269,9 @@ pub async fn verify_candidate(
     }
     let endpoint = Url::parse(&candidate.endpoint)
         .map_err(|_| "candidate endpoint is not a valid URL".to_string())?;
-    let host = endpoint.host_str().ok_or_else(|| "candidate endpoint host is missing".to_string())?;
+    let host = endpoint
+        .host_str()
+        .ok_or_else(|| "candidate endpoint host is missing".to_string())?;
     let port = endpoint.port().unwrap_or(443);
     let tcp = timeout(Duration::from_secs(10), TcpStream::connect((host, port)))
         .await
