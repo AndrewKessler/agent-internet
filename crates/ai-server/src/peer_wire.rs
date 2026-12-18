@@ -1,0 +1,74 @@
+//! Versioned, explicitly tagged messages carried by authenticated peer channels.
+
+use ai_core::federated_resolution::{FederatedResolveRequest, FederatedResolveResponse};
+use serde::{Deserialize, Serialize};
+
+use crate::route_exchange::{RouteExchangeAck, RouteExchangeBatch};
+
+/// The outer discriminator prevents a peer from interpreting one protocol
+/// operation as another as additional peer services are introduced.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "message_type", content = "payload", rename_all = "snake_case")]
+pub enum PeerWireMessage {
+    RouteSyncRequest(RouteExchangeBatch),
+    RouteSyncResponse(RouteExchangeAck),
+    FederatedResolveRequest(FederatedResolveRequest),
+    FederatedResolveResponse(FederatedResolveResponse),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn route_sync_messages_have_explicit_discriminators() {
+        let request = PeerWireMessage::RouteSyncRequest(RouteExchangeBatch {
+            protocol_version: 1,
+            announcements: Vec::new(),
+            withdrawals: Vec::new(),
+            next_cursor: None,
+        });
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(value["message_type"], "route_sync_request");
+        assert_eq!(value["payload"]["protocol_version"], 1);
+
+        let response = PeerWireMessage::RouteSyncResponse(RouteExchangeAck {
+            protocol_version: 1,
+            next_cursor: None,
+            accepted_announcements: 0,
+            rejected_announcements: Vec::new(),
+            accepted_withdrawals: 0,
+            rejected_withdrawals: Vec::new(),
+        });
+        let value = serde_json::to_value(&response).unwrap();
+        assert_eq!(value["message_type"], "route_sync_response");
+    }
+
+    #[test]
+    fn federated_resolution_messages_have_distinct_discriminators() {
+        let request = json!({
+            "message_type": "federated_resolve_request",
+            "payload": {
+                "protocol_version": 1,
+                "request_id": "00000000-0000-4000-8000-000000000001",
+                "service_name": "weather.lookup",
+                "requester_id": "node-a",
+                "visited_nodes": ["node-a"],
+                "remaining_hops": 4,
+                "created_at_ms": 1000,
+                "deadline_at_ms": 6000,
+                "max_results": 20
+            }
+        });
+        let decoded: PeerWireMessage = serde_json::from_value(request.clone()).unwrap();
+        assert!(matches!(decoded, PeerWireMessage::FederatedResolveRequest(_)));
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap()["message_type"],
+            "federated_resolve_request"
+        );
+
+        let unknown = json!({"message_type":"unknown","payload":{}});
+        assert!(serde_json::from_value::<PeerWireMessage>(unknown).is_err());
+    }
+}
