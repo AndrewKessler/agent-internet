@@ -619,7 +619,6 @@ async fn complete_peer_session(
         .map_err(|message| error(StatusCode::UNAUTHORIZED, message))
 }
 
-
 #[derive(Debug, Serialize)]
 struct PeerHandshakeResponse {
     proof: ai_core::peer::PeerProof,
