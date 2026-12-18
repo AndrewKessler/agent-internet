@@ -127,7 +127,7 @@ mod tests {
     use rcgen::generate_simple_self_signed;
     use tokio::io::duplex;
 
-    fn test_configs() -> (Arc<ServerConfig>, Arc<ClientConfig>) {
+    fn test_configs() -> (Arc<ServerConfig>, Arc<ClientConfig>, CertificateDer<'static>) {
         let certified = generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let certificate = certified.cert.der().clone();
         let key = PrivateKeyDer::try_from(certified.key_pair.serialize_der()).unwrap();
@@ -147,12 +147,12 @@ mod tests {
             .with_root_certificates(roots)
             .with_no_client_auth();
 
-        (Arc::new(server), Arc::new(client))
+        (Arc::new(server), Arc::new(client), certificate)
     }
 
     #[tokio::test]
     async fn hybrid_tls_handshake_derives_matching_exporter_binding() {
-        let (server_config, client_config) = test_configs();
+        let (server_config, client_config, _) = test_configs();
         let acceptor = tls_acceptor(server_config);
         let connector = tls_connector(client_config);
         let (client_io, server_io) = duplex(16 * 1024);
@@ -172,19 +172,15 @@ mod tests {
 
     #[tokio::test]
     async fn hybrid_only_server_rejects_classical_only_client() {
-        let (server_config, _) = test_configs();
+        let (server_config, _, server_certificate) = test_configs();
         let mut classical_provider = rustls::crypto::aws_lc_rs::default_provider();
         classical_provider.kx_groups = vec![kx_group::X25519];
         let classical_client = ClientConfig::builder_with_provider(Arc::new(classical_provider))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
             .with_root_certificates({
-                let certified =
-                    generate_simple_self_signed(vec!["localhost".into()]).unwrap();
                 let mut roots = RootCertStore::empty();
-                // The test's server certificate is not this generated certificate;
-                // the handshake is expected to fail at key-exchange negotiation.
-                roots.add(certified.cert.der().clone()).unwrap();
+                roots.add(server_certificate).unwrap();
                 roots
             })
             .with_no_client_auth();
