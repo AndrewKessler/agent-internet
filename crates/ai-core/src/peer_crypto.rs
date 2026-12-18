@@ -8,8 +8,7 @@ pub trait PeerSignatureProvider: Send + Sync {
     fn algorithm(&self) -> &'static str;
     fn public_key(&self, secret: &[u8]) -> Result<Vec<u8>, String>;
     fn sign(&self, secret: &[u8], message: &[u8]) -> Result<Vec<u8>, String>;
-    fn verify(&self, public_key: &[u8], message: &[u8], signature: &[u8])
-        -> Result<(), String>;
+    fn verify(&self, public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), String>;
 }
 
 #[derive(Default, Clone)]
@@ -29,7 +28,8 @@ impl PeerCryptoRegistry {
     }
 
     pub fn register(&mut self, provider: Arc<dyn PeerSignatureProvider>) {
-        self.providers.insert(provider.algorithm().to_string(), provider);
+        self.providers
+            .insert(provider.algorithm().to_string(), provider);
     }
 
     pub fn provider(&self, algorithm: &str) -> Result<Arc<dyn PeerSignatureProvider>, String> {
@@ -110,15 +110,13 @@ impl PeerSignatureProvider for Ed25519Provider {
         let seed: [u8; 32] = secret
             .try_into()
             .map_err(|_| "Ed25519 private seed must be exactly 32 bytes".to_string())?;
-        Ok(SigningKey::from_bytes(&seed).sign(message).to_bytes().to_vec())
+        Ok(SigningKey::from_bytes(&seed)
+            .sign(message)
+            .to_bytes()
+            .to_vec())
     }
 
-    fn verify(
-        &self,
-        public_key: &[u8],
-        message: &[u8],
-        signature: &[u8],
-    ) -> Result<(), String> {
+    fn verify(&self, public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), String> {
         let key_bytes: [u8; 32] = public_key
             .try_into()
             .map_err(|_| "Ed25519 public key must be exactly 32 bytes".to_string())?;
@@ -154,8 +152,10 @@ mod tests {
         provider
             .verify(&key.public_key().unwrap(), message, &signature)
             .unwrap();
-        assert!(provider
-            .verify(&key.public_key().unwrap(), b"different", &signature)
-            .is_err());
+        assert!(
+            provider
+                .verify(&key.public_key().unwrap(), b"different", &signature)
+                .is_err()
+        );
     }
 }
