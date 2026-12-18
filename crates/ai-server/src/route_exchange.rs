@@ -541,7 +541,9 @@ pub async fn run_peer_listener(
                 // The first frame selects either the established-peer handshake
                 // or the deliberately unauthenticated first-contact join proof.
                 let first: serde_json::Value = read_peer_handshake_frame(&mut tls).await?;
-                if first.get("message_type").and_then(serde_json::Value::as_str)
+                if first
+                    .get("message_type")
+                    .and_then(serde_json::Value::as_str)
                     == Some("join_verification_challenge")
                 {
                     let message: PeerWireMessage = serde_json::from_value(first)
@@ -551,7 +553,12 @@ pub async fn run_peer_listener(
                         _ => return Err("unexpected first peer message".into()),
                     };
                     crate::join_verification::respond_on_channel(
-                        tls, challenge, &local_peer_id, &local_signer, &crypto_registry, unix_now(),
+                        tls,
+                        challenge,
+                        &local_peer_id,
+                        &local_signer,
+                        &crypto_registry,
+                        unix_now(),
                     )
                     .await
                 } else {
