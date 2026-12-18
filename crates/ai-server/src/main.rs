@@ -4,9 +4,9 @@ mod federated_resolution;
 mod join_verification;
 mod membership_store;
 mod neighbour_store;
+mod peer_audit_store;
 mod peer_sessions;
 mod peer_store;
-mod peer_audit_store;
 mod peer_transport;
 mod peer_wire;
 mod route_exchange;
@@ -609,7 +609,10 @@ async fn list_peer_health(
     let peers = state.peer_store.list().map_err(internal_error)?;
     let mut health = Vec::with_capacity(peers.len());
     for peer in peers {
-        let neighbour = state.neighbour_store.get(&peer.peer_id).map_err(internal_error)?;
+        let neighbour = state
+            .neighbour_store
+            .get(&peer.peer_id)
+            .map_err(internal_error)?;
         health.push(PeerHealthRecord { peer, neighbour });
     }
     Ok(Json(health))
@@ -621,7 +624,8 @@ async fn list_peer_audit(
     Query(query): Query<PeerAuditQuery>,
 ) -> Result<Json<Vec<peer_audit_store::PeerAuditEvent>>, (StatusCode, Json<ErrorResponse>)> {
     authorize_operator(&state, &headers)?;
-    state.peer_audit_store
+    state
+        .peer_audit_store
         .list(query.limit.unwrap_or(peer_audit_store::DEFAULT_AUDIT_LIMIT))
         .map(Json)
         .map_err(internal_error)
@@ -633,7 +637,10 @@ async fn request_peer_retry(
     Path(peer_id): Path<String>,
 ) -> Result<Json<neighbour_store::NeighbourRecord>, (StatusCode, Json<ErrorResponse>)> {
     authorize_operator(&state, &headers)?;
-    let peer = state.peer_store.get(&peer_id).map_err(internal_error)?
+    let peer = state
+        .peer_store
+        .get(&peer_id)
+        .map_err(internal_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "peer not found"))?;
     if peer.status != ai_core::peer::PeerStatus::Approved
         || !(peer.permissions.import_routes
@@ -646,18 +653,23 @@ async fn request_peer_retry(
         ));
     }
     let timestamp = now();
-    let neighbour = state.neighbour_store.request_retry(&peer_id, timestamp)
+    let neighbour = state
+        .neighbour_store
+        .request_retry(&peer_id, timestamp)
         .map_err(|message| error(StatusCode::CONFLICT, message))?;
-    state.peer_audit_store.append(
-        &peer_id,
-        "peer_retry_requested",
-        timestamp,
-        serde_json::json!({
-            "next_attempt_at": neighbour.next_attempt_at,
-            "consecutive_failures": neighbour.consecutive_failures,
-            "active": neighbour.active
-        }),
-    ).map_err(internal_error)?;
+    state
+        .peer_audit_store
+        .append(
+            &peer_id,
+            "peer_retry_requested",
+            timestamp,
+            serde_json::json!({
+                "next_attempt_at": neighbour.next_attempt_at,
+                "consecutive_failures": neighbour.consecutive_failures,
+                "active": neighbour.active
+            }),
+        )
+        .map_err(internal_error)?;
     Ok(Json(neighbour))
 }
 
@@ -767,12 +779,15 @@ async fn verify_membership_candidate(
         .peer_store
         .insert(&peer)
         .map_err(|message| error(StatusCode::CONFLICT, message))?;
-    state.peer_audit_store.append(
-        &peer.peer_id,
-        "peer_verified",
-        timestamp,
-        serde_json::json!({"status": "pending", "source": "membership_candidate"}),
-    ).map_err(internal_error)?;
+    state
+        .peer_audit_store
+        .append(
+            &peer.peer_id,
+            "peer_verified",
+            timestamp,
+            serde_json::json!({"status": "pending", "source": "membership_candidate"}),
+        )
+        .map_err(internal_error)?;
     Ok((StatusCode::CREATED, Json(peer)))
 }
 
@@ -827,16 +842,19 @@ async fn create_peer(
         .peer_store
         .insert(&peer)
         .map_err(|message| error(StatusCode::CONFLICT, message))?;
-    state.peer_audit_store.append(
-        &peer.peer_id,
-        "peer_created",
-        timestamp,
-        serde_json::json!({
-            "status": "pending",
-            "signature_algorithm": peer.signature_algorithm,
-            "endpoint": peer.endpoint
-        }),
-    ).map_err(internal_error)?;
+    state
+        .peer_audit_store
+        .append(
+            &peer.peer_id,
+            "peer_created",
+            timestamp,
+            serde_json::json!({
+                "status": "pending",
+                "signature_algorithm": peer.signature_algorithm,
+                "endpoint": peer.endpoint
+            }),
+        )
+        .map_err(internal_error)?;
     Ok((StatusCode::CREATED, Json(peer)))
 }
 
@@ -1213,15 +1231,18 @@ async fn set_peer_permissions(
         .peer_store
         .insert(&peer)
         .map_err(|message| error(StatusCode::CONFLICT, message))?;
-    state.peer_audit_store.append(
-        &peer_id,
-        "peer_permissions_changed",
-        peer.updated_at,
-        serde_json::json!({
-            "from": previous_permissions,
-            "to": peer.permissions
-        }),
-    ).map_err(internal_error)?;
+    state
+        .peer_audit_store
+        .append(
+            &peer_id,
+            "peer_permissions_changed",
+            peer.updated_at,
+            serde_json::json!({
+                "from": previous_permissions,
+                "to": peer.permissions
+            }),
+        )
+        .map_err(internal_error)?;
     Ok(Json(peer))
 }
 
@@ -1238,7 +1259,10 @@ async fn set_peer_status(
             "pending is only assigned when a peer is first registered",
         ));
     }
-    let previous = state.peer_store.get(&peer_id).map_err(internal_error)?
+    let previous = state
+        .peer_store
+        .get(&peer_id)
+        .map_err(internal_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "peer not found"))?;
     let updated = state
         .peer_store
@@ -1265,15 +1289,18 @@ async fn set_peer_status(
             .deactivate(&peer_id)
             .map_err(internal_error)?;
     }
-    state.peer_audit_store.append(
-        &peer_id,
-        "peer_status_changed",
-        updated.updated_at,
-        serde_json::json!({
-            "from": previous.status,
-            "to": updated.status
-        }),
-    ).map_err(internal_error)?;
+    state
+        .peer_audit_store
+        .append(
+            &peer_id,
+            "peer_status_changed",
+            updated.updated_at,
+            serde_json::json!({
+                "from": previous.status,
+                "to": updated.status
+            }),
+        )
+        .map_err(internal_error)?;
     Ok(Json(updated))
 }
 
@@ -1299,7 +1326,10 @@ fn app(state: AppState) -> Router {
         .route("/v1/admin/neighbours", get(list_neighbours))
         .route("/v1/admin/peer-health", get(list_peer_health))
         .route("/v1/admin/peer-audit", get(list_peer_audit))
-        .route("/v1/admin/neighbours/{peer_id}/retry", post(request_peer_retry))
+        .route(
+            "/v1/admin/neighbours/{peer_id}/retry",
+            post(request_peer_retry),
+        )
         .route(
             "/v1/admin/membership/candidates",
             get(list_membership_candidates),
