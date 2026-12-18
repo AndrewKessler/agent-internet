@@ -859,7 +859,6 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
     }
 
-
     #[tokio::test]
     async fn peer_session_api_authenticates_proof_and_rechecks_approval() {
         let directory = tempfile::tempdir().unwrap();
