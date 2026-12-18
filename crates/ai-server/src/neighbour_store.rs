@@ -87,26 +87,34 @@ impl NeighbourStore {
     /// This never activates a neighbour or performs network I/O; the normal
     /// sync loop may select the peer on its next refresh if it remains eligible.
     pub fn request_retry(&self, peer_id: &str, now: i64) -> Result<NeighbourRecord, String> {
-        let mut db = self.db.lock()
+        let mut db = self
+            .db
+            .lock()
             .map_err(|_| "neighbour database lock poisoned".to_string())?;
         let transaction = db.transaction().map_err(|error| error.to_string())?;
-        let active: bool = transaction.query_row(
-            "SELECT active FROM peer_neighbours WHERE peer_id = ?1",
-            [peer_id],
-            |row| row.get::<_, i64>(0).map(|value| value != 0),
-        ).optional().map_err(|error| error.to_string())?.unwrap_or(false);
+        let active: bool = transaction
+            .query_row(
+                "SELECT active FROM peer_neighbours WHERE peer_id = ?1",
+                [peer_id],
+                |row| row.get::<_, i64>(0).map(|value| value != 0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .unwrap_or(false);
         if active {
             return Err("peer is already an active neighbour".into());
         }
-        transaction.execute(
-            "INSERT INTO peer_neighbours
-             (peer_id, active, consecutive_failures, next_attempt_at)
-             VALUES (?1, 0, 0, ?2)
-             ON CONFLICT(peer_id) DO UPDATE SET
-                consecutive_failures = 0,
-                next_attempt_at = ?2",
-            params![peer_id, now],
-        ).map_err(|error| error.to_string())?;
+        transaction
+            .execute(
+                "INSERT INTO peer_neighbours
+                 (peer_id, active, consecutive_failures, next_attempt_at)
+                 VALUES (?1, 0, 0, ?2)
+                 ON CONFLICT(peer_id) DO UPDATE SET
+                    consecutive_failures = 0,
+                    next_attempt_at = ?2",
+                params![peer_id, now],
+            )
+            .map_err(|error| error.to_string())?;
         transaction.commit().map_err(|error| error.to_string())?;
         drop(db);
         self.get(peer_id)?
@@ -382,7 +390,12 @@ mod tests {
         approved.permissions.export_routes = true;
         store.refresh(&[approved], "node-a", 100).unwrap();
         assert!(store.get("node-b").unwrap().unwrap().active);
-        assert!(store.request_retry("node-b", 101).unwrap_err().contains("already active"));
+        assert!(
+            store
+                .request_retry("node-b", 101)
+                .unwrap_err()
+                .contains("already active")
+        );
         assert!(store.get("node-b").unwrap().unwrap().active);
     }
 
