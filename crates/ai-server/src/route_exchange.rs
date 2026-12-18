@@ -227,41 +227,60 @@ fn truncate_reason(reason: String) -> String {
 
 pub async fn handle_inbound_route_exchange<T>(
     mut channel: AuthenticatedPeerChannel<T>,
-    peer_store: &PeerStore,
-    route_store: &RouteStore,
-    crypto_registry: &PeerCryptoRegistry,
+    peer_store: Arc<PeerStore>,
+    route_store: Arc<RouteStore>,
+    crypto_registry: Arc<PeerCryptoRegistry>,
     local_peer_id: &str,
+    local_signer: Arc<PeerSigningKey>,
+    neighbour_store: Arc<crate::neighbour_store::NeighbourStore>,
+    sessions: Arc<PeerSessions>,
+    client_config: Option<Arc<rustls::ClientConfig>>,
+    coordinator: Arc<crate::federated_resolution::FederatedResolveCoordinator>,
 ) -> Result<(), String>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
     let message: PeerWireMessage = read_peer_frame(channel.stream_mut()).await?;
-    let batch = match message {
-        PeerWireMessage::RouteSyncRequest(batch) => batch,
-        PeerWireMessage::RouteSyncResponse(_) => {
-            return Err("unexpected route-sync response on inbound peer channel".into());
+    match message {
+        PeerWireMessage::RouteSyncRequest(batch) => {
+            let ack = apply_inbound_batch(
+                channel.peer_id(),
+                &batch,
+                &peer_store,
+                &route_store,
+                &crypto_registry,
+                local_peer_id,
+                unix_now(),
+            )?;
+            write_peer_frame(
+                channel.stream_mut(),
+                &PeerWireMessage::RouteSyncResponse(ack),
+            )
+            .await
         }
-        PeerWireMessage::FederatedResolveRequest(_) => {
-            return Err("federated resolution is not enabled on this peer listener yet".into());
+        PeerWireMessage::FederatedResolveRequest(request) => {
+            crate::federated_peer::handle_inbound_resolve(
+                channel,
+                request,
+                local_peer_id,
+                local_signer,
+                peer_store,
+                route_store,
+                neighbour_store,
+                sessions,
+                crypto_registry,
+                client_config,
+                coordinator,
+            )
+            .await
+        }
+        PeerWireMessage::RouteSyncResponse(_) => {
+            Err("unexpected route-sync response on inbound peer channel".into())
         }
         PeerWireMessage::FederatedResolveResponse(_) => {
-            return Err("unexpected federated-resolution response on inbound peer channel".into());
+            Err("unexpected federated-resolution response on inbound peer channel".into())
         }
-    };
-    let ack = apply_inbound_batch(
-        channel.peer_id(),
-        &batch,
-        peer_store,
-        route_store,
-        crypto_registry,
-        local_peer_id,
-        unix_now(),
-    )?;
-    write_peer_frame(
-        channel.stream_mut(),
-        &PeerWireMessage::RouteSyncResponse(ack),
-    )
-    .await
+    }
 }
 
 pub async fn sync_with_peer(
