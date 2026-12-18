@@ -96,6 +96,8 @@ sudo tee /etc/agent-internet/agent-internet.env >/dev/null <<'EOF'
 HOST=127.0.0.1
 PORT=3001
 DATABASE_PATH=/var/lib/agent-internet/registry.sqlite3
+# Stable, unique local node identity used in peer authentication challenges
+NODE_ID=node-a
 # Generate a unique value with: openssl rand -hex 32
 ADMIN_TOKEN=REPLACE_WITH_A_UNIQUE_64_CHARACTER_HEX_SECRET
 EOF
@@ -246,6 +248,23 @@ Example request body for peer registration:
 ```
 
 This is an initial single-token operator control, not multi-user administration or a full access-control system. Protect the secret as a root-only credential and rotate it by updating the environment file and restarting the service. Do not deploy this M3 branch to the existing VPS until the full milestone has been reviewed and explicitly approved.
+
+
+## Authenticated peer sessions (M3)
+
+Each node must have a stable, unique `NODE_ID`. The value must match the peer identity configured by remote operators. Do not reuse the same node ID for separate installations.
+
+The first peer-session implementation authenticates an approved remote peer with the existing Ed25519 one-time challenge-response protocol and issues a random 256-bit bearer credential that expires after five minutes. Credentials are held in memory only and are lost on restart. The server checks that the peer remains approved whenever a credential is presented; suspending or revoking a peer invalidates its active sessions.
+
+Handshake:
+
+1. The connecting peer calls `POST /v1/peer/session/challenge` with `{"peer_id":"node-b"}`. The receiving node must already have that peer configured and approved.
+2. The peer signs the returned challenge with its configured Ed25519 private key using the protocol's `PeerProof::sign` implementation.
+3. It sends the proof to `POST /v1/peer/session/verify`.
+4. On success, the response contains a short-lived `token`. Subsequent authenticated peer requests present it as `Authorization: Bearer <token>`.
+5. `GET /v1/peer/session` validates the credential and returns the authenticated peer identity.
+
+The handshake authenticates the responding peer to the node that issued the challenge. It does not yet provide mutual authentication, durable sessions, encrypted transport by itself, or route-exchange permissions enforcement. Deploy only behind a trusted HTTPS reverse proxy; never expose the loopback HTTP listener publicly or send session credentials over plaintext HTTP. The current Nginx deployment terminates public TLS and proxies to the loopback-only Rust service.
 
 ## 9. Public registration model
 
