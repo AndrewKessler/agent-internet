@@ -779,6 +779,12 @@ mod network_tests {
         // A second approved neighbour is deliberately unreachable. Its failure
         // must be reported as partial while the healthy neighbour's route survives.
         let peer_c = peer_record("node-c", &signer_c, "https://127.0.0.1:1".into());
+        let signer_d =
+            Arc::new(PeerSigningKey::from_secret(&registry, "ed25519", vec![0x44; 32]).unwrap());
+        let signer_e =
+            Arc::new(PeerSigningKey::from_secret(&registry, "ed25519", vec![0x45; 32]).unwrap());
+        let peer_d = peer_record("node-d", &signer_d, "https://127.0.0.1:2".into());
+        let peer_e = peer_record("node-e", &signer_e, "https://127.0.0.1:3".into());
 
         let peer_store_a =
             Arc::new(PeerStore::open(&directory.path().join("node-a-peers.sqlite3")).unwrap());
@@ -786,6 +792,8 @@ mod network_tests {
             Arc::new(PeerStore::open(&directory.path().join("node-b-peers.sqlite3")).unwrap());
         peer_store_a.insert(&peer_b).unwrap();
         peer_store_a.insert(&peer_c).unwrap();
+        peer_store_a.insert(&peer_d).unwrap();
+        peer_store_a.insert(&peer_e).unwrap();
         peer_store_b.insert(&peer_a).unwrap();
 
         let route_store_a =
@@ -802,7 +810,11 @@ mod network_tests {
             MembershipStore::open(&directory.path().join("node-b-membership.sqlite3")).unwrap(),
         );
         neighbour_store_a
-            .refresh(&[peer_b.clone(), peer_c], "node-a", now)
+            .refresh(
+                &[peer_b.clone(), peer_c, peer_d, peer_e],
+                "node-a",
+                now,
+            )
             .unwrap();
         neighbour_store_b
             .refresh(std::slice::from_ref(&peer_a), "node-b", now)
@@ -912,6 +924,14 @@ mod network_tests {
         assert!(
             response.neighbour_errors.iter().any(|error| error.peer_id == "node-c"),
             "failed neighbour must be represented in the response errors"
+        );
+        assert!(
+            response.neighbour_errors.iter().all(|error| error.peer_id != "node-e"),
+            "fan-out limit must prevent querying neighbours beyond the configured bound"
+        );
+        assert!(
+            response.neighbour_errors.len() <= ai_core::federated_resolution::MAX_FEDERATED_RESOLVE_FANOUT,
+            "neighbour errors must remain bounded by the fan-out limit"
         );
         response.routes[0].verify().unwrap();
 
