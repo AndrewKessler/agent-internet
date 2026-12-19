@@ -2,7 +2,7 @@
 
 Agent Internet is a discovery and routing layer for autonomous agents and MCP services.
 
-## Current milestone: M3 federated routing
+## Current milestone: M4.7 federation acceptance
 
 The M1 signed registry foundation has been deployed to the Contabo Ubuntu VPS at:
 
@@ -147,6 +147,12 @@ M3.1 implemented TLS 1.3 with hybrid-only X25519MLKEM768 key exchange and export
 
 Semantic search, Lineage notarisation, payments, and full BGP interoperability remain outside M3.
 
+
+## M4.7 federation acceptance
+
+M4.7 brings the M3 and M4 federation components together under end-to-end acceptance tests. Coverage exercises real two-node and transitive resolution, trust and permission enforcement, verified membership joining, peer outage and recovery, route updates and withdrawals, persistence across restart, partial results and bounded query fan-out. The latest reported test run completed with 71 passed and 0 failed. See [M4.7 federation acceptance](docs/m4.7-federation-acceptance.md) for the scenarios, evidence and remaining test distinction. In particular, response handling rechecks current peer approval and import permission, while a dedicated deterministic revocation-race integration test remains outstanding.
+
+M9 remains the target for an external beta involving 5–10 independently operated nodes. M4.7 validates the federation implementation and is not itself a claim that the external beta has been completed.
 
 ## M4.6 peer network observability
 
