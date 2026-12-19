@@ -1807,7 +1807,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(health[0]["peer"]["status"], "approved");
-        assert_eq!(health[0]["neighbour"]["active"], false);
+        assert_eq!(health[0]["neighbour"]["active"], true);
 
         let (status, audit) = send_bearer(
             router.clone(),
