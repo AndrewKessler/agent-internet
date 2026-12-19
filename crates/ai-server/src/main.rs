@@ -2428,6 +2428,33 @@ mod tests {
             .unwrap();
         assert!(!selected.contains(&"node-b".to_string()));
 
+        // Restart the node before approval. The verified peer must remain
+        // pending and permissionless after loading the persisted peer store.
+        drop(state);
+        let reopened_signer =
+            PeerSigningKey::from_secret(&registry, "ed25519", vec![0x41; 32]).unwrap();
+        let state = AppState::open_with_peer_crypto(
+            &path,
+            Some(token.into()),
+            Some("node-a".into()),
+            Some(reopened_signer),
+            registry.clone(),
+        )
+        .unwrap();
+
+        let restored = state.peer_store.get("node-b").unwrap().unwrap();
+        assert_eq!(restored.status, ai_core::peer::PeerStatus::Pending);
+        assert!(!restored.permissions.import_routes);
+        assert!(!restored.permissions.export_routes);
+        assert!(!restored.permissions.membership_gossip);
+
+        let peers = state.peer_store.list().unwrap();
+        let selected = state
+            .neighbour_store
+            .refresh(&peers, "node-a", now())
+            .unwrap();
+        assert!(!selected.contains(&"node-b".to_string()));
+
         // Approval is a separate, explicit operator action.
         let (status, approved) = send_bearer(
             app(state.clone()),
