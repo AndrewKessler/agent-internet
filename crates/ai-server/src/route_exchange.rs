@@ -867,6 +867,119 @@ mod tests {
     }
 
     #[test]
+    fn inbound_route_lifecycle_updates_withdraws_and_rejects_stale_announcement() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("route-lifecycle.sqlite3");
+        let peer_key = SigningKey::from_bytes(&[187u8; 32]);
+        let peer = peer_record(&peer_key, "node-a");
+        let peer_store = PeerStore::open(&database).unwrap();
+        peer_store.insert(&peer).unwrap();
+        let route_store = RouteStore::open(&database).unwrap();
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let now = 1_800_000_000;
+
+        let original = signed_route(&peer_key, "node-a", 187, now);
+        let original_envelope = SignedRouteEnvelope::from_origin(original.clone()).unwrap();
+        let first = apply_inbound_batch(
+            "node-a",
+            &RouteExchangeBatch {
+                protocol_version: ROUTE_EXCHANGE_PROTOCOL_VERSION,
+                announcements: vec![original_envelope.clone()],
+                withdrawals: Vec::new(),
+                next_cursor: None,
+            },
+            &peer_store,
+            &route_store,
+            &registry,
+            "node-b",
+            now,
+        )
+        .unwrap();
+        assert_eq!(first.accepted_announcements, 1);
+        assert_eq!(route_store.candidates("weather.lookup", now).unwrap().len(), 1);
+
+        let mut updated_route = original.announcement.clone();
+        updated_route.sequence = 2;
+        updated_route.issued_at = now + 1;
+        updated_route.endpoint = "https://node-a.example.test/mcp-v2".into();
+        let updated = SignedRouteAnnouncement::sign(updated_route, &peer_key).unwrap();
+        let second = apply_inbound_batch(
+            "node-a",
+            &RouteExchangeBatch {
+                protocol_version: ROUTE_EXCHANGE_PROTOCOL_VERSION,
+                announcements: vec![
+                    SignedRouteEnvelope::from_origin(updated).unwrap(),
+                ],
+                withdrawals: Vec::new(),
+                next_cursor: None,
+            },
+            &peer_store,
+            &route_store,
+            &registry,
+            "node-b",
+            now + 1,
+        )
+        .unwrap();
+        assert_eq!(second.accepted_announcements, 1);
+        assert_eq!(
+            route_store.candidates("weather.lookup", now + 1).unwrap()[0]
+                .announcement
+                .endpoint,
+            "https://node-a.example.test/mcp-v2"
+        );
+
+        let withdrawal = SignedRouteWithdrawal::sign(
+            ai_core::routing::RouteWithdrawal {
+                route_id: original.announcement.route_id,
+                service_name: original.announcement.service_name.clone(),
+                origin_id: "node-a".into(),
+                origin_signature_algorithm: "ed25519".into(),
+                origin_public_key: hex::encode(peer_key.verifying_key().to_bytes()),
+                sequence: 3,
+                withdrawn_at: now + 2,
+            },
+            &peer_key,
+        )
+        .unwrap();
+        let third = apply_inbound_batch(
+            "node-a",
+            &RouteExchangeBatch {
+                protocol_version: ROUTE_EXCHANGE_PROTOCOL_VERSION,
+                announcements: Vec::new(),
+                withdrawals: vec![withdrawal],
+                next_cursor: None,
+            },
+            &peer_store,
+            &route_store,
+            &registry,
+            "node-b",
+            now + 2,
+        )
+        .unwrap();
+        assert_eq!(third.accepted_withdrawals, 1);
+        assert!(route_store.candidates("weather.lookup", now + 2).unwrap().is_empty());
+
+        let stale = apply_inbound_batch(
+            "node-a",
+            &RouteExchangeBatch {
+                protocol_version: ROUTE_EXCHANGE_PROTOCOL_VERSION,
+                announcements: vec![original_envelope],
+                withdrawals: Vec::new(),
+                next_cursor: None,
+            },
+            &peer_store,
+            &route_store,
+            &registry,
+            "node-b",
+            now + 3,
+        )
+        .unwrap();
+        assert_eq!(stale.accepted_announcements, 0);
+        assert_eq!(stale.rejected_announcements.len(), 1);
+        assert!(route_store.candidates("weather.lookup", now + 3).unwrap().is_empty());
+    }
+
+    #[test]
     fn export_adds_local_forwarding_hop_and_does_not_reflect_to_source() {
         let directory = tempdir().unwrap();
         let database = directory.path().join("node-b.sqlite3");
