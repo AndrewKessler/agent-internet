@@ -1700,7 +1700,7 @@ mod tests {
         let path = directory.path().join("peer-operations.sqlite3");
         let token = "peer-operations-admin-token-with-more-than-32-characters";
         let state = AppState::open_with_admin_token(&path, Some(token.into())).unwrap();
-        let router = app(state);
+        let router = app(state.clone());
         let key = SigningKey::from_bytes(&[171u8; 32]);
         let request = serde_json::json!({
             "peer_id": "node-ops",
@@ -1728,6 +1728,39 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
 
+        // Simulate a temporary network outage. Three consecutive failures
+        // deactivate the neighbour, but must not change its trust status.
+        let peers = state.peer_store.list().unwrap();
+        let timestamp = now();
+        assert_eq!(
+            state
+                .neighbour_store
+                .refresh(&peers, "node-local", timestamp)
+                .unwrap(),
+            vec!["node-ops"]
+        );
+        state
+            .neighbour_store
+            .record_failure("node-ops", timestamp + 1, "connection refused")
+            .unwrap();
+        state
+            .neighbour_store
+            .record_failure("node-ops", timestamp + 2, "connection refused")
+            .unwrap();
+        let failed = state
+            .neighbour_store
+            .record_failure("node-ops", timestamp + 3, "connection refused")
+            .unwrap();
+        assert!(!failed.active);
+        assert_eq!(failed.consecutive_failures, 3);
+        assert_eq!(failed.next_attempt_at, timestamp + 8);
+        assert_eq!(
+            state.peer_store.get("node-ops").unwrap().unwrap().status,
+            ai_core::peer::PeerStatus::Approved
+        );
+
+        // Operator retry clears the backoff but does not itself activate the
+        // peer. The normal neighbour refresh performs the recovery selection.
         let (status, retry) = send_bearer(
             router.clone(),
             "POST",
@@ -1739,6 +1772,30 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(retry["active"], false);
         assert_eq!(retry["consecutive_failures"], 0);
+        assert_eq!(
+            state
+                .neighbour_store
+                .get("node-ops")
+                .unwrap()
+                .unwrap()
+                .active,
+            false
+        );
+        assert_eq!(
+            state
+                .neighbour_store
+                .refresh(&peers, "node-local", now())
+                .unwrap(),
+            vec!["node-ops"]
+        );
+        assert!(
+            state
+                .neighbour_store
+                .get("node-ops")
+                .unwrap()
+                .unwrap()
+                .active
+        );
 
         let (status, health) = send_bearer(
             router.clone(),
