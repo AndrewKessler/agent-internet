@@ -26,8 +26,8 @@ The core model enforces the supported protocol version, bounded text and collect
 
 A descriptor is an advertisement, not proof. It does not authenticate its publisher, prove advertised capability, grant invocation permission, or establish endpoint safety or availability.
 
-Publication must be bound to an authenticated agent identity. Descriptor signatures must use the project's algorithm-agile signing abstraction rather than hard-coding Ed25519 into this data model. Discovery results remain untrusted until identity, signature, route provenance, policy and endpoint checks succeed.
+Publication must be bound to an authenticated agent identity. `SignedAgentDescriptor` signs the RFC 8785 canonical JSON representation of the descriptor using the project's algorithm-agile peer signing abstraction. The envelope carries the algorithm identifier, public key and signature. Verification fails closed for unconfigured algorithms and rejects invalid signatures or malformed descriptors. `verify_identity` additionally checks that the signing algorithm and public key match the identity binding supplied by a trusted registry. A self-signed descriptor alone is not an authenticated identity assertion. Discovery results remain untrusted until identity, signature, route provenance, policy and endpoint checks succeed.
 
 ## Scope of this foundation increment
 
-This increment introduces the versioned descriptor data model and validation in `ai-core`. Signed publication, registry persistence and HTTP publication/search endpoints, semantic search, reputation, invocation authorization and payments remain subsequent integration work.
+This increment introduces the versioned descriptor data model and validation in `ai-core`. Registry persistence and HTTP publication/search endpoints, semantic search, reputation, invocation authorization and payments remain subsequent integration work.
