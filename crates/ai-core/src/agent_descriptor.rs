@@ -183,7 +183,7 @@ impl SignedAgentDescriptor {
         }
         let public_key = hex::decode(&self.public_key)
             .map_err(|_| "descriptor public key must be hexadecimal".to_string())?;
-        if public_key != expected_public_key {
+        if public_key.as_slice() != expected_public_key {
             return Err("descriptor public key does not match registered identity".into());
         }
         self.verify(registry)
