@@ -103,3 +103,29 @@ impl AgentDescriptorStore {
         }).collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_binding_persists_and_cannot_be_reassigned() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("agents.sqlite3");
+        let binding = AgentIdentityBinding {
+            agent_id: "agent:example:1".into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: "11".repeat(32),
+        };
+        {
+            let store = AgentDescriptorStore::open(&path).unwrap();
+            store.register_identity(&binding).unwrap();
+            store.register_identity(&binding).unwrap();
+            let mut replacement = binding.clone();
+            replacement.public_key = "22".repeat(32);
+            assert!(store.register_identity(&replacement).unwrap_err().contains("cannot be changed"));
+        }
+        let reopened = AgentDescriptorStore::open(&path).unwrap();
+        assert_eq!(reopened.identity("agent:example:1").unwrap(), Some(binding));
+    }
+}
