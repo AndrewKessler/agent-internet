@@ -2249,4 +2249,210 @@ mod tests {
         let (status, _) = send(router, "GET", format!("/v1/registry/{id}"), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
+
+    #[tokio::test]
+    async fn membership_join_requires_proof_and_explicit_operator_approval() {
+        use crate::{
+            join_verification,
+            membership_store::{
+                MEMBERSHIP_GOSSIP_PROTOCOL_VERSION, MembershipCandidateAdvertisement,
+                MembershipGossipRequest,
+            },
+            peer_transport::{hybrid_crypto_provider, read_peer_frame},
+            peer_wire::PeerWireMessage,
+            route_exchange::apply_membership_gossip,
+        };
+        use rustls::{RootCertStore, pki_types::PrivateKeyDer};
+        use tokio::net::TcpListener;
+        use tokio_rustls::TlsAcceptor;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("membership-join.sqlite3");
+        let token = "membership-join-admin-token-with-more-than-32-characters";
+
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let signer_a = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x41; 32]).unwrap();
+        let seed_signer =
+            PeerSigningKey::from_secret(&registry, "ed25519", vec![0x42; 32]).unwrap();
+        let candidate_signer =
+            PeerSigningKey::from_secret(&registry, "ed25519", vec![0x43; 32]).unwrap();
+
+        let mut state = AppState::open_with_peer_crypto(
+            &path,
+            Some(token.into()),
+            Some("node-a".into()),
+            Some(signer_a),
+            registry.clone(),
+        )
+        .unwrap();
+
+        // The seed is an explicitly trusted peer with membership-gossip
+        // permission. It advertises node-b as an untrusted candidate.
+        let timestamp = now();
+        let seed = ai_core::peer::PeerRecord {
+            peer_id: "seed-node".into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: seed_signer.public_key_hex().unwrap(),
+            endpoint: "https://seed.example.test".into(),
+            status: ai_core::peer::PeerStatus::Approved,
+            permissions: ai_core::peer::PeerPermissions {
+                import_routes: false,
+                export_routes: false,
+                membership_gossip: true,
+            },
+            max_imported_routes: 100,
+            created_at: timestamp,
+            updated_at: timestamp,
+        };
+        state.peer_store.insert(&seed).unwrap();
+
+        // Create a real hybrid TLS endpoint for node-b's proof-of-possession.
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let certificate = certified.cert.der().clone();
+        let private_key = PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
+
+        let server_config = rustls::ServerConfig::builder_with_provider(hybrid_crypto_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.clone()], private_key)
+            .unwrap();
+
+        let mut roots = RootCertStore::empty();
+        roots.add(certificate).unwrap();
+
+        let client_config = rustls::ClientConfig::builder_with_provider(hybrid_crypto_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let candidate = MembershipCandidateAdvertisement {
+            peer_id: "node-b".into(),
+            signature_algorithm: "ed25519".into(),
+            public_key: candidate_signer.public_key_hex().unwrap(),
+            endpoint: format!("https://localhost:{port}"),
+        };
+
+        // Gossip adds only a candidate hint. It must not create a trusted peer.
+        let gossip = MembershipGossipRequest {
+            protocol_version: MEMBERSHIP_GOSSIP_PROTOCOL_VERSION,
+            candidates: vec![candidate.clone()],
+        };
+
+        let ack = apply_membership_gossip(
+            "seed-node",
+            &gossip,
+            &state.peer_store,
+            &state.membership_store,
+            &state.crypto_registry,
+            "node-a",
+            now(),
+        )
+        .unwrap();
+
+        assert_eq!(ack.accepted, 1);
+        assert!(state.peer_store.get("node-b").unwrap().is_none());
+
+        let stored_candidates = state.membership_store.list(now()).unwrap();
+        assert_eq!(stored_candidates.len(), 1);
+        assert_eq!(stored_candidates[0].candidate.peer_id, "node-b");
+        assert_eq!(stored_candidates[0].advertised_by, "seed-node");
+
+        // Node-b responds to the operator-triggered challenge over live TLS.
+        let acceptor = TlsAcceptor::from(std::sync::Arc::new(server_config));
+        let server_registry = registry.clone();
+        let server_signer = candidate_signer;
+
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(socket).await.unwrap();
+
+            let message: PeerWireMessage = read_peer_frame(&mut tls).await.unwrap();
+
+            let challenge = match message {
+                PeerWireMessage::JoinVerificationChallenge(challenge) => challenge,
+                _ => panic!("expected join-verification challenge"),
+            };
+
+            join_verification::respond_on_channel(
+                tls,
+                challenge,
+                "node-b",
+                &server_signer,
+                &server_registry,
+                now(),
+            )
+            .await
+            .unwrap();
+        });
+
+        state.peer_client_config = Some(std::sync::Arc::new(client_config));
+
+        // This invokes the real authenticated operator endpoint. Successful
+        // proof verification creates a Pending peer, not an Approved peer.
+        let (status, created) = send_bearer(
+            app(state.clone()),
+            "POST",
+            "/v1/admin/membership/candidates/node-b/verify".into(),
+            token,
+            None,
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(created["peer_id"], "node-b");
+        assert_eq!(created["status"], "pending");
+        assert_eq!(created["permissions"]["import_routes"], false);
+        assert_eq!(created["permissions"]["export_routes"], false);
+        assert_eq!(created["permissions"]["membership_gossip"], false);
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let pending = state.peer_store.get("node-b").unwrap().unwrap();
+        assert_eq!(pending.status, ai_core::peer::PeerStatus::Pending);
+        assert!(!pending.may_import_routes());
+        assert!(!pending.may_export_routes());
+
+        // Pending peers are not eligible for neighbour selection.
+        let peers = state.peer_store.list().unwrap();
+        let selected = state
+            .neighbour_store
+            .refresh(&peers, "node-a", now())
+            .unwrap();
+        assert!(!selected.contains(&"node-b".to_string()));
+
+        // Approval is a separate, explicit operator action.
+        let (status, approved) = send_bearer(
+            app(state.clone()),
+            "PUT",
+            "/v1/admin/peers/node-b/status".into(),
+            token,
+            Some(serde_json::json!({"status":"approved"})),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(approved["status"], "approved");
+
+        // Approval alone does not grant federation permissions.
+        let approved_peer = state.peer_store.get("node-b").unwrap().unwrap();
+        assert_eq!(approved_peer.status, ai_core::peer::PeerStatus::Approved);
+        assert!(!approved_peer.permissions.import_routes);
+        assert!(!approved_peer.permissions.export_routes);
+        assert!(!approved_peer.permissions.membership_gossip);
+
+        let peers = state.peer_store.list().unwrap();
+        let selected = state
+            .neighbour_store
+            .refresh(&peers, "node-a", now())
+            .unwrap();
+        assert!(!selected.contains(&"node-b".to_string()));
+    }
 }
