@@ -496,13 +496,6 @@ async fn discover(
     Ok(Json(matches))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct AgentIdentityBinding {
-    agent_id: String,
-    signature_algorithm: String,
-    public_key: String,
-}
-
 #[derive(Debug, Deserialize)]
 struct RegisterAgentIdentityRequest {
     agent_id: String,
@@ -526,7 +519,7 @@ async fn register_agent_identity(
     if public_key.is_empty() || public_key.len() > 4096 {
         return Err(error(StatusCode::BAD_REQUEST, "public_key has an invalid length"));
     }
-    let binding = AgentIdentityBinding {
+    let binding = agent_descriptor_store::AgentIdentityBinding {
         agent_id: request.agent_id,
         signature_algorithm: request.signature_algorithm,
         public_key: hex::encode(public_key),
