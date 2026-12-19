@@ -1,3 +1,4 @@
+mod agent_descriptor_store;
 mod bootstrap;
 mod federated_peer;
 mod federated_resolution;
@@ -14,6 +15,7 @@ mod route_exchange;
 mod route_store;
 
 use ai_core::HealthResponse;
+use ai_core::agent_descriptor::SignedAgentDescriptor;
 use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
 use ai_core::registry::{
     RegistryEntry, Revocation, ServiceRecord, SignedRevocation, SignedServiceRecord,
@@ -50,6 +52,7 @@ struct AppState {
     membership_store: Arc<membership_store::MembershipStore>,
     peer_audit_store: Arc<peer_audit_store::PeerAuditStore>,
     observability_store: Arc<network_observability::NetworkObservabilityStore>,
+    agent_descriptor_store: Arc<agent_descriptor_store::AgentDescriptorStore>,
     federated_coordinator: Arc<federated_resolution::FederatedResolveCoordinator>,
     peer_client_config: Option<Arc<rustls::ClientConfig>>,
     peer_sessions: Arc<peer_sessions::PeerSessions>,
@@ -114,6 +117,7 @@ impl AppState {
         let membership_store = membership_store::MembershipStore::open(path)?;
         let peer_audit_store = peer_audit_store::PeerAuditStore::open(path)?;
         let observability_store = network_observability::NetworkObservabilityStore::open(path)?;
+        let agent_descriptor_store = agent_descriptor_store::AgentDescriptorStore::open(path)?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             peer_store: Arc::new(peer_store),
@@ -122,6 +126,7 @@ impl AppState {
             membership_store: Arc::new(membership_store),
             peer_audit_store: Arc::new(peer_audit_store),
             observability_store: Arc::new(observability_store),
+            agent_descriptor_store: Arc::new(agent_descriptor_store),
             federated_coordinator: Arc::new(
                 federated_resolution::FederatedResolveCoordinator::new(),
             ),
@@ -489,6 +494,101 @@ async fn discover(
         })
         .collect();
     Ok(Json(matches))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AgentIdentityBinding {
+    agent_id: String,
+    signature_algorithm: String,
+    public_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RegisterAgentIdentityRequest {
+    agent_id: String,
+    signature_algorithm: String,
+    public_key: String,
+}
+
+async fn register_agent_identity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<RegisterAgentIdentityRequest>,
+) -> Result<(StatusCode, Json<AgentIdentityBinding>), (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    if request.agent_id.trim().is_empty() || request.agent_id.len() > 253 {
+        return Err(error(StatusCode::BAD_REQUEST, "agent_id must contain 1 to 253 characters"));
+    }
+    state.crypto_registry.provider(&request.signature_algorithm)
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    let public_key = hex::decode(&request.public_key)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "public_key must be hexadecimal"))?;
+    if public_key.is_empty() || public_key.len() > 4096 {
+        return Err(error(StatusCode::BAD_REQUEST, "public_key has an invalid length"));
+    }
+    let binding = AgentIdentityBinding {
+        agent_id: request.agent_id,
+        signature_algorithm: request.signature_algorithm,
+        public_key: hex::encode(public_key),
+    };
+    state.agent_descriptor_store.register_identity(&binding)
+        .map_err(|message| error(StatusCode::CONFLICT, message))?;
+    Ok((StatusCode::CREATED, Json(binding)))
+}
+
+async fn publish_agent_descriptor(
+    State(state): State<AppState>,
+    Json(signed): Json<SignedAgentDescriptor>,
+) -> Result<(StatusCode, Json<SignedAgentDescriptor>), (StatusCode, Json<ErrorResponse>)> {
+    let agent_id = signed.descriptor.agent_id.clone();
+    let binding = state.agent_descriptor_store.identity(&agent_id)
+        .map_err(internal_error)?
+        .ok_or_else(|| error(StatusCode::FORBIDDEN, "agent identity is not registered"))?;
+    let expected_key = hex::decode(&binding.public_key)
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "stored agent identity key is invalid"))?;
+    signed.verify_identity(&state.crypto_registry, &binding.signature_algorithm, &expected_key)
+        .map_err(|message| error(StatusCode::UNAUTHORIZED, message))?;
+    if signed.descriptor.expires_at.is_some_and(|expiry| expiry <= now().max(0) as u64) {
+        return Err(error(StatusCode::UNPROCESSABLE_ENTITY, "agent descriptor has expired"));
+    }
+    state.agent_descriptor_store.put_descriptor(&agent_id, &signed)
+        .map_err(|message| error(StatusCode::CONFLICT, message))?;
+    Ok((StatusCode::OK, Json(signed)))
+}
+
+async fn get_agent_descriptor(
+    State(state): State<AppState>,
+    Path(agent_id): Path<String>,
+) -> Result<Json<SignedAgentDescriptor>, (StatusCode, Json<ErrorResponse>)> {
+    let signed = state.agent_descriptor_store.descriptor(&agent_id)
+        .map_err(internal_error)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "active agent descriptor not found"))?;
+    if signed.descriptor.expires_at.is_some_and(|expiry| expiry <= now().max(0) as u64) {
+        return Err(error(StatusCode::NOT_FOUND, "active agent descriptor not found"));
+    }
+    Ok(Json(signed))
+}
+
+#[derive(Debug, Deserialize)]
+struct AgentDiscoverQuery {
+    capability: Option<String>,
+}
+
+async fn discover_agents(
+    State(state): State<AppState>,
+    Query(query): Query<AgentDiscoverQuery>,
+) -> Result<Json<Vec<SignedAgentDescriptor>>, (StatusCode, Json<ErrorResponse>)> {
+    let descriptors = state.agent_descriptor_store.list_descriptors()
+        .map_err(internal_error)?
+        .into_iter()
+        .filter(|signed| {
+            !signed.descriptor.expires_at.is_some_and(|expiry| expiry <= now().max(0) as u64)
+                && query.capability.as_ref().is_none_or(|capability| {
+                    signed.descriptor.capabilities.iter().any(|item| &item.name == capability)
+                })
+        })
+        .collect();
+    Ok(Json(descriptors))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1418,6 +1518,10 @@ fn app(state: AppState) -> Router {
         .route("/v1/registry/{id}/revoke", post(revoke))
         .route("/v1/resolve", get(resolve_by_name))
         .route("/v1/discover", get(discover))
+        .route("/v1/agents/descriptors", post(publish_agent_descriptor))
+        .route("/v1/agents/descriptors/{agent_id}", get(get_agent_descriptor))
+        .route("/v1/agents/discover", get(discover_agents))
+        .route("/v1/admin/agents/identities", post(register_agent_identity))
         .route("/v1/routes/resolve", get(resolve_routes))
         .route(
             "/v1/routes/resolve/federated",
