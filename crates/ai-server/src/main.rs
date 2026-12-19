@@ -507,7 +507,7 @@ async fn register_agent_identity(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<RegisterAgentIdentityRequest>,
-) -> Result<(StatusCode, Json<AgentIdentityBinding>), (StatusCode, Json<ErrorResponse>)> {
+) -> Result<(StatusCode, Json<agent_descriptor_store::AgentIdentityBinding>), (StatusCode, Json<ErrorResponse>)> {
     authorize_operator(&state, &headers)?;
     if request.agent_id.trim().is_empty() || request.agent_id.len() > 253 {
         return Err(error(StatusCode::BAD_REQUEST, "agent_id must contain 1 to 253 characters"));
