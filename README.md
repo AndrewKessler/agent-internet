@@ -2,7 +2,7 @@
 
 Agent Internet is a discovery and routing layer for autonomous agents and MCP services.
 
-## Current milestone: M4.7 federation acceptance
+## Current milestone: M5 agent descriptor foundation
 
 The M1 signed registry foundation has been deployed to the Contabo Ubuntu VPS at:
 
