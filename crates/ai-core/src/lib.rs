@@ -1,3 +1,4 @@
+pub mod agent_descriptor;
 pub mod federated_resolution;
 pub mod forwarding;
 pub mod peer;
