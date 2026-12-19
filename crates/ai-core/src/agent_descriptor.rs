@@ -125,9 +125,75 @@ fn validate_endpoint(endpoint: &str) -> Result<(), String> {
     Ok(())
 }
 
+
+/// A descriptor and its signature using the peer crypto provider abstraction.
+///
+/// The included public key is a verification hint, not proof that the key is
+/// registered to `descriptor.agent_id`. Call `verify_identity` when the
+/// expected identity binding is available from a trusted registry.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SignedAgentDescriptor {
+    pub descriptor: AgentDescriptor,
+    pub signature_algorithm: String,
+    /// Signer's public key, encoded as lowercase hexadecimal.
+    pub public_key: String,
+    /// Signature over RFC 8785 canonical JSON of `descriptor`, hex encoded.
+    pub signature: String,
+}
+
+impl SignedAgentDescriptor {
+    pub fn sign(
+        descriptor: AgentDescriptor,
+        signer: &crate::peer_crypto::PeerSigningKey,
+    ) -> Result<Self, String> {
+        descriptor.validate()?;
+        let message = serde_jcs::to_vec(&descriptor)
+            .map_err(|error| format!("could not canonicalize descriptor: {error}"))?;
+        Ok(Self {
+            descriptor,
+            signature_algorithm: signer.algorithm().to_string(),
+            public_key: signer.public_key_hex()?,
+            signature: signer.sign_hex(&message)?,
+        })
+    }
+
+    pub fn verify(&self, registry: &crate::peer_crypto::PeerCryptoRegistry) -> Result<(), String> {
+        self.descriptor.validate()?;
+        let provider = registry.provider(&self.signature_algorithm)?;
+        let public_key = hex::decode(&self.public_key)
+            .map_err(|_| "descriptor public key must be hexadecimal".to_string())?;
+        let signature = hex::decode(&self.signature)
+            .map_err(|_| "descriptor signature must be hexadecimal".to_string())?;
+        let message = serde_jcs::to_vec(&self.descriptor)
+            .map_err(|error| format!("could not canonicalize descriptor: {error}"))?;
+        provider.verify(&public_key, &message, &signature)
+    }
+
+    /// Verify both the signature and the key-to-agent binding supplied by a
+    /// trusted identity registry. This prevents a valid self-signed descriptor
+    /// from being mistaken for an authenticated identity assertion.
+    pub fn verify_identity(
+        &self,
+        registry: &crate::peer_crypto::PeerCryptoRegistry,
+        expected_algorithm: &str,
+        expected_public_key: &[u8],
+    ) -> Result<(), String> {
+        if self.signature_algorithm != expected_algorithm {
+            return Err("descriptor signing algorithm does not match registered identity".into());
+        }
+        let public_key = hex::decode(&self.public_key)
+            .map_err(|_| "descriptor public key must be hexadecimal".to_string())?;
+        if public_key != expected_public_key {
+            return Err("descriptor public key does not match registered identity".into());
+        }
+        self.verify(registry)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
 
     fn valid_descriptor() -> AgentDescriptor {
         AgentDescriptor {
@@ -206,4 +272,49 @@ mod tests {
             .collect();
         assert!(descriptor.validate().is_err());
     }
+
+    #[test]
+    fn signed_descriptor_verifies_with_ed25519_and_ml_dsa() {
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        for algorithm in ["ed25519", "ml-dsa-65"] {
+            let signer = PeerSigningKey::from_secret(&registry, algorithm, vec![0x37; 32]).unwrap();
+            let signed = SignedAgentDescriptor::sign(valid_descriptor(), &signer).unwrap();
+            signed.verify(&registry).unwrap();
+            signed
+                .verify_identity(&registry, algorithm, &signer.public_key().unwrap())
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn signed_descriptor_rejects_tampering_and_wrong_identity_binding() {
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x51; 32]).unwrap();
+        let mut signed = SignedAgentDescriptor::sign(valid_descriptor(), &signer).unwrap();
+
+        signed.descriptor.name = "Modified Agent".into();
+        assert!(signed.verify(&registry).is_err());
+
+        let signed = SignedAgentDescriptor::sign(valid_descriptor(), &signer).unwrap();
+        assert!(
+            signed
+                .verify_identity(&registry, "ml-dsa-65", &signer.public_key().unwrap())
+                .is_err()
+        );
+        assert!(
+            signed
+                .verify_identity(&registry, "ed25519", &[0u8; 32])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn signed_descriptor_rejects_unconfigured_signature_algorithm() {
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x22; 32]).unwrap();
+        let mut signed = SignedAgentDescriptor::sign(valid_descriptor(), &signer).unwrap();
+        signed.signature_algorithm = "unknown-signature".into();
+        assert!(signed.verify(&registry).is_err());
+    }
+
 }
