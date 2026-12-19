@@ -765,6 +765,8 @@ mod network_tests {
             Arc::new(PeerSigningKey::from_secret(&registry, "ed25519", vec![0x41; 32]).unwrap());
         let signer_b =
             Arc::new(PeerSigningKey::from_secret(&registry, "ed25519", vec![0x42; 32]).unwrap());
+        let signer_c =
+            Arc::new(PeerSigningKey::from_secret(&registry, "ed25519", vec![0x43; 32]).unwrap());
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let peer_address = listener.local_addr().unwrap();
@@ -774,12 +776,16 @@ mod network_tests {
             format!("https://127.0.0.1:{}", peer_address.port()),
         );
         let peer_a = peer_record("node-a", &signer_a, "https://localhost:1".into());
+        // A second approved neighbour is deliberately unreachable. Its failure
+        // must be reported as partial while the healthy neighbour's route survives.
+        let peer_c = peer_record("node-c", &signer_c, "https://127.0.0.1:1".into());
 
         let peer_store_a =
             Arc::new(PeerStore::open(&directory.path().join("node-a-peers.sqlite3")).unwrap());
         let peer_store_b =
             Arc::new(PeerStore::open(&directory.path().join("node-b-peers.sqlite3")).unwrap());
         peer_store_a.insert(&peer_b).unwrap();
+        peer_store_a.insert(&peer_c).unwrap();
         peer_store_b.insert(&peer_a).unwrap();
 
         let route_store_a =
@@ -796,7 +802,7 @@ mod network_tests {
             MembershipStore::open(&directory.path().join("node-b-membership.sqlite3")).unwrap(),
         );
         neighbour_store_a
-            .refresh(std::slice::from_ref(&peer_b), "node-a", now)
+            .refresh(&[peer_b.clone(), peer_c], "node-a", now)
             .unwrap();
         neighbour_store_b
             .refresh(std::slice::from_ref(&peer_a), "node-b", now)
@@ -901,6 +907,11 @@ mod network_tests {
         assert_eq!(
             response.routes[0].announcement.announcement.service_name,
             "weather.lookup"
+        );
+        assert!(response.partial, "failed neighbour must mark response partial");
+        assert!(
+            response.neighbour_errors.iter().any(|error| error.peer_id == "node-c"),
+            "failed neighbour must be represented in the response errors"
         );
         response.routes[0].verify().unwrap();
 
