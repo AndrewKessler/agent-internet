@@ -2636,4 +2636,215 @@ mod tests {
             .unwrap();
         assert!(!selected.contains(&"node-b".to_string()));
     }
+
+    #[tokio::test]
+    async fn agent_descriptor_api_authenticates_publishes_discovers_and_persists() {
+        use ai_core::agent_descriptor::{AgentCapability, AgentDescriptor, AgentInterface};
+
+        fn descriptor(agent_id: &str, expires_at: Option<u64>) -> AgentDescriptor {
+            AgentDescriptor {
+                protocol_version: ai_core::agent_descriptor::AGENT_DESCRIPTOR_VERSION,
+                agent_id: agent_id.into(),
+                name: "Market Research Agent".into(),
+                description: Some("Provides market research summaries".into()),
+                capabilities: vec![
+                    AgentCapability {
+                        name: "market-research".into(),
+                        description: Some("Researches markets".into()),
+                    },
+                    AgentCapability {
+                        name: "commodity-pricing".into(),
+                        description: None,
+                    },
+                ],
+                interfaces: vec![AgentInterface {
+                    protocol: "mcp".into(),
+                    endpoint: "https://agent.example.test/mcp".into(),
+                }],
+                metadata: serde_json::json!({"version":"1.0"}),
+                expires_at,
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("agent-descriptors.sqlite3");
+        let token = "agent-descriptor-admin-token-with-more-than-32-characters";
+        let registry = PeerCryptoRegistry::with_builtin_providers();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x71; 32]).unwrap();
+        let other_signer =
+            PeerSigningKey::from_secret(&registry, "ed25519", vec![0x72; 32]).unwrap();
+        let state = AppState::open_with_peer_crypto(
+            &path,
+            Some(token.into()),
+            None,
+            None,
+            registry.clone(),
+        )
+        .unwrap();
+        let router = app(state.clone());
+
+        let identity = serde_json::json!({
+            "agent_id": "agent-alpha",
+            "signature_algorithm": signer.algorithm(),
+            "public_key": signer.public_key_hex().unwrap()
+        });
+        let (status, _) = send(
+            router.clone(),
+            "POST",
+            "/v1/admin/agents/identities".into(),
+            Some(identity.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, registered) = send_bearer(
+            router.clone(),
+            "POST",
+            "/v1/admin/agents/identities".into(),
+            token,
+            Some(identity.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(registered["agent_id"], "agent-alpha");
+
+        // Identity bindings are immutable, even for an authenticated operator.
+        let reassignment = serde_json::json!({
+            "agent_id": "agent-alpha",
+            "signature_algorithm": other_signer.algorithm(),
+            "public_key": other_signer.public_key_hex().unwrap()
+        });
+        let (status, _) = send_bearer(
+            router.clone(),
+            "POST",
+            "/v1/admin/agents/identities".into(),
+            token,
+            Some(reassignment),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        let unregistered = ai_core::agent_descriptor::SignedAgentDescriptor::sign(
+            descriptor("agent-unregistered", Some(now() as u64 + 3600)),
+            &signer,
+        )
+        .unwrap();
+        let (status, _) = send(
+            router.clone(),
+            "POST",
+            "/v1/agents/descriptors".into(),
+            Some(serde_json::to_value(unregistered).unwrap()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // A valid signature from a different key cannot publish under this identity.
+        let wrong_key = ai_core::agent_descriptor::SignedAgentDescriptor::sign(
+            descriptor("agent-alpha", Some(now() as u64 + 3600)),
+            &other_signer,
+        )
+        .unwrap();
+        let (status, _) = send(
+            router.clone(),
+            "POST",
+            "/v1/agents/descriptors".into(),
+            Some(serde_json::to_value(wrong_key).unwrap()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let expired = ai_core::agent_descriptor::SignedAgentDescriptor::sign(
+            descriptor("agent-alpha", Some(now().saturating_sub(1) as u64)),
+            &signer,
+        )
+        .unwrap();
+        let (status, _) = send(
+            router.clone(),
+            "POST",
+            "/v1/agents/descriptors".into(),
+            Some(serde_json::to_value(expired).unwrap()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let signed = ai_core::agent_descriptor::SignedAgentDescriptor::sign(
+            descriptor("agent-alpha", Some(now() as u64 + 3600)),
+            &signer,
+        )
+        .unwrap();
+        let (status, published) = send(
+            router.clone(),
+            "POST",
+            "/v1/agents/descriptors".into(),
+            Some(serde_json::to_value(&signed).unwrap()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(published["descriptor"]["agent_id"], "agent-alpha");
+
+        let mut tampered = signed.clone();
+        tampered.descriptor.name = "Impersonated Agent".into();
+        let (status, _) = send(
+            router.clone(),
+            "POST",
+            "/v1/agents/descriptors".into(),
+            Some(serde_json::to_value(tampered).unwrap()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, fetched) = send(
+            router.clone(),
+            "GET",
+            "/v1/agents/descriptors/agent-alpha".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fetched["descriptor"]["name"], "Market Research Agent");
+
+        let (status, discovered) = send(
+            router.clone(),
+            "GET",
+            "/v1/agents/discover?capability=market-research".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(discovered.as_array().unwrap().len(), 1);
+        assert_eq!(discovered[0]["descriptor"]["agent_id"], "agent-alpha");
+
+        let (status, no_match) = send(
+            router.clone(),
+            "GET",
+            "/v1/agents/discover?capability=weather".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(no_match.as_array().unwrap().is_empty());
+
+        // The identity binding and published descriptor survive a database reopen.
+        drop(router);
+        drop(state);
+        let reopened = AppState::open_with_peer_crypto(
+            &path,
+            Some(token.into()),
+            None,
+            None,
+            registry,
+        )
+        .unwrap();
+        let (status, persisted) = send(
+            app(reopened),
+            "GET",
+            "/v1/agents/descriptors/agent-alpha".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(persisted["descriptor"]["agent_id"], "agent-alpha");
+        assert_eq!(persisted["signature"], signed.signature);
+    }
+
 }
