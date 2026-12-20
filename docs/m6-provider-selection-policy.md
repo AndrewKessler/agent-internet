@@ -20,6 +20,10 @@ Trust and availability must not be copied from self-asserted descriptor metadata
 
 ## Policy
 
+M6.3 clarifies the treatment of optional commercial evidence. A missing price is not a price of zero and is not evidence that a provider is expensive. When price is absent and not required, its weight is removed from that candidate's score denominator; the remaining available dimensions are renormalized. This means ordinary free or unpriced discovery is not penalized merely because no quote exists. When a caller is explicitly comparing commercial offers, it can set `require_price` to exclude unpriced candidates.
+
+Relative price is calculated only among candidates that pass the policy's hard trust and availability filters. An ineligible low-price candidate therefore cannot distort the scores of eligible providers.
+
 The default weights are:
 
 | Dimension | Weight |
@@ -30,7 +34,7 @@ The default weights are:
 | Price | 100 |
 | Total | 1000 |
 
-All dimensions are normalized to a 0 to 1000 scale. Availability basis points are divided by ten. Relative price score is calculated against the cheapest quoted candidate in the current selection set; the cheapest receives 1000 and more expensive offers receive a proportionally lower score. A missing price receives zero price points. The policy can require a price, in which case unpriced candidates are excluded.
+All dimensions are normalized to a 0 to 1000 scale. Availability basis points are divided by ten. Relative price score is calculated against the cheapest quoted candidate in the current selection set; the cheapest receives 1000 and more expensive offers receive a proportionally lower score. A missing price is reported as unavailable and omitted from the weighted score when pricing is optional. The policy can require a price, in which case unpriced candidates are excluded.
 
 Trust and availability thresholds are hard eligibility filters, not merely score deductions. This allows an operator to reject candidates below minimum requirements even if they are cheap or highly relevant.
 
@@ -42,4 +46,4 @@ A score is a decision-support output, not a guarantee. It does not establish tha
 
 The selection adapter must derive trust from explicit identity and policy evidence, availability from observed health data with a defined measurement window, and price from comparable provider quotes. The core selector deliberately accepts these as inputs without pretending that descriptor metadata proves them.
 
-The next integration increment will connect the selector to verified registry/route provenance and locally observed peer or endpoint health, then define a signed, expiring price-quote model before exposing an end-to-end selection endpoint.
+The next integration increment will connect the selector to verified registry/route provenance and carefully scoped local health observations. Peer-to-peer liveness must not be misrepresented as endpoint uptime. A subsequent increment will define a signed, expiring price-quote model before exposing an end-to-end selection endpoint.
