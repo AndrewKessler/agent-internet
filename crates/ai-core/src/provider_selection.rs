@@ -98,19 +98,21 @@ pub fn rank_providers(
         }
     }
 
-    let cheapest = candidates.iter()
+    // Apply hard eligibility filters before computing relative prices. An
+    // ineligible provider must not distort the price score of eligible offers.
+    let eligible: Vec<&ProviderCandidate> = candidates.iter()
+        .filter(|candidate| {
+            candidate.trust_score >= policy.minimum_trust_score
+                && candidate.availability_basis_points >= policy.minimum_availability_basis_points
+                && (!policy.require_price || candidate.price_microunits.is_some())
+        })
+        .collect();
+    let cheapest = eligible.iter()
         .filter_map(|candidate| candidate.price_microunits)
         .min();
 
     let mut ranked = Vec::new();
-    for candidate in candidates {
-        if candidate.trust_score < policy.minimum_trust_score
-            || candidate.availability_basis_points < policy.minimum_availability_basis_points
-            || (policy.require_price && candidate.price_microunits.is_none())
-        {
-            continue;
-        }
-
+    for candidate in eligible {
         let availability = candidate.availability_basis_points / 10;
         let price = match (candidate.price_microunits, cheapest) {
             (Some(0), _) => PROVIDER_SCORE_SCALE,
@@ -122,11 +124,24 @@ pub fn rank_providers(
             _ => 0,
         };
 
-        let weighted = u128::from(candidate.relevance_score) * u128::from(policy.relevance_weight)
+        // Missing optional price evidence is neutral, not a zero-price score.
+        // Remove its weight from the denominator so free/unpriced discovery
+        // remains useful without pretending that an unknown price is cheap.
+        let mut weighted = u128::from(candidate.relevance_score) * u128::from(policy.relevance_weight)
             + u128::from(candidate.trust_score) * u128::from(policy.trust_weight)
-            + u128::from(availability) * u128::from(policy.availability_weight)
-            + u128::from(price) * u128::from(policy.price_weight);
-        let total = (weighted / u128::from(PROVIDER_SCORE_SCALE)) as u32;
+            + u128::from(availability) * u128::from(policy.availability_weight);
+        let mut active_weight = u32::from(policy.relevance_weight)
+            + u32::from(policy.trust_weight)
+            + u32::from(policy.availability_weight);
+        if candidate.price_microunits.is_some() {
+            weighted += u128::from(price) * u128::from(policy.price_weight);
+            active_weight += u32::from(policy.price_weight);
+        }
+        let total = if active_weight == 0 {
+            0
+        } else {
+            (weighted / u128::from(active_weight)) as u32
+        };
 
         ranked.push(RankedProvider {
             provider_id: candidate.provider_id.clone(),
@@ -225,5 +240,37 @@ mod tests {
         ).unwrap();
         assert_eq!(ranked[0].provider_id, "provider-a");
         assert_eq!(ranked[0].price_microunits, None);
+    }
+
+    #[test]
+    fn missing_optional_price_does_not_penalize_free_or_unpriced_discovery() {
+        let policy = ProviderSelectionPolicy::default();
+        let candidates = [
+            candidate("unpriced", 900, 900, 10_000, None),
+            candidate("priced", 900, 900, 10_000, Some(100)),
+        ];
+        let ranked = rank_providers(&candidates, &policy).unwrap();
+        let unpriced = ranked.iter().find(|item| item.provider_id == "unpriced").unwrap();
+        let priced = ranked.iter().find(|item| item.provider_id == "priced").unwrap();
+
+        assert_eq!(unpriced.score.total, 1_000);
+        assert_eq!(priced.score.total, 1_000);
+        assert_eq!(unpriced.score.price, 0);
+        assert_eq!(unpriced.price_microunits, None);
+    }
+
+    #[test]
+    fn ineligible_low_price_does_not_distort_eligible_price_scores() {
+        let policy = ProviderSelectionPolicy {
+            minimum_trust_score: 700,
+            ..ProviderSelectionPolicy::default()
+        };
+        let candidates = [
+            candidate("eligible", 900, 900, 10_000, Some(100)),
+            candidate("ineligible-cheap", 900, 100, 10_000, Some(1)),
+        ];
+        let ranked = rank_providers(&candidates, &policy).unwrap();
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].score.price, 1_000);
     }
 }
