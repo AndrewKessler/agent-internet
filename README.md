@@ -2,7 +2,7 @@
 
 Agent Internet is a discovery and routing layer for autonomous agents and MCP services.
 
-## Current milestone: M6 ranked agent discovery
+## Current milestone: M6 multi-signal provider selection
 
 The M1 signed registry foundation has been deployed to the Contabo Ubuntu VPS at:
 
@@ -147,6 +147,10 @@ M3.1 implemented TLS 1.3 with hybrid-only X25519MLKEM768 key exchange and export
 
 Semantic search, Lineage notarisation, payments, and full BGP interoperability remain outside M3.
 
+
+## M6.2 multi-signal provider selection
+
+M6.2 adds a deterministic core provider-selection policy combining descriptor relevance, independently derived trust, observed availability and comparable quoted price. It supports weighted ranking, hard minimum trust and availability thresholds, optional mandatory pricing, and stable tie-breaking. The selector does not treat self-asserted descriptor metadata as trust or availability evidence; trusted adapters must supply those measurements. The end-to-end evidence adapters and public selection endpoint are subsequent work. See [M6.2 provider selection policy](docs/m6-provider-selection-policy.md).
 
 ## M6.1 ranked agent discovery
 
