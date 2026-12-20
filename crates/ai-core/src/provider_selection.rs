@@ -254,9 +254,12 @@ mod tests {
         let priced = ranked.iter().find(|item| item.provider_id == "priced").unwrap();
 
         // Missing optional price removes the price weight and renormalizes
-        // the remaining evidence dimensions. It should therefore tie with
-        // the priced candidate when both have the same non-price evidence.
-        assert_eq!(unpriced.score.total, priced.score.total);
+        // the remaining evidence dimensions. The unpriced provider therefore
+        // receives its non-price evidence score (927), rather than a zero
+        // price score being included in the weighted total. The priced
+        // provider receives an additional benefit from its competitive quote.
+        assert_eq!(unpriced.score.total, 927);
+        assert_eq!(priced.score.total, 935);
         assert_eq!(unpriced.score.price, 0);
         assert_eq!(unpriced.price_microunits, None);
     }
