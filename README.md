@@ -2,7 +2,7 @@
 
 Agent Internet is a discovery and routing layer for autonomous agents and MCP services.
 
-## Current milestone: M5 agent descriptor foundation
+## Current milestone: M6 ranked agent discovery
 
 The M1 signed registry foundation has been deployed to the Contabo Ubuntu VPS at:
 
@@ -147,6 +147,10 @@ M3.1 implemented TLS 1.3 with hybrid-only X25519MLKEM768 key exchange and export
 
 Semantic search, Lineage notarisation, payments, and full BGP interoperability remain outside M3.
 
+
+## M6.1 ranked agent discovery
+
+M6.1 adds `GET /v1/agents/search`, a deterministic ranked search API over signed agent descriptors. Queries can combine an exact required capability with free-text terms; results include relevance scores and matched terms and use stable tie-breaking. The existing exact-match `/v1/agents/discover` endpoint remains compatible. These initial scores measure descriptor relevance only, not trust, availability or provider quality. See [M6.1 ranked agent discovery](docs/m6-agent-discovery-ranking.md).
 
 ## M4.7 federation acceptance
 
