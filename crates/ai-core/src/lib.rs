@@ -4,6 +4,7 @@ pub mod federated_resolution;
 pub mod forwarding;
 pub mod peer;
 pub mod peer_crypto;
+pub mod provider_selection;
 pub mod registry;
 pub mod route_table;
 pub mod routing;
