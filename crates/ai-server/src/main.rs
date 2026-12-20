@@ -16,6 +16,7 @@ mod route_store;
 
 use ai_core::HealthResponse;
 use ai_core::agent_descriptor::SignedAgentDescriptor;
+use ai_core::agent_discovery::{AgentDiscoveryQuery, score_descriptor};
 use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
 use ai_core::registry::{
     RegistryEntry, Revocation, ServiceRecord, SignedRevocation, SignedServiceRecord,
@@ -582,6 +583,57 @@ async fn discover_agents(
         })
         .collect();
     Ok(Json(descriptors))
+}
+
+#[derive(Debug, Deserialize)]
+struct AgentSearchQuery {
+    capability: Option<String>,
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+struct AgentSearchResult {
+    descriptor: SignedAgentDescriptor,
+    score: u32,
+    matched_terms: Vec<String>,
+}
+
+async fn search_agents(
+    State(state): State<AppState>,
+    Query(query): Query<AgentSearchQuery>,
+) -> Result<Json<Vec<AgentSearchResult>>, (StatusCode, Json<ErrorResponse>)> {
+    let limit = query.limit.unwrap_or(20);
+    if !(1..=100).contains(&limit) {
+        return Err(error(StatusCode::BAD_REQUEST, "limit must be between 1 and 100"));
+    }
+    let discovery_query = AgentDiscoveryQuery {
+        capability: query.capability,
+        text: query.q,
+    };
+    let descriptors = state.agent_descriptor_store.list_descriptors()
+        .map_err(internal_error)?;
+    let mut results = Vec::new();
+    for signed in descriptors {
+        if signed.descriptor.expires_at.is_some_and(|expiry| expiry <= now().max(0) as u64) {
+            continue;
+        }
+        if let Some(scored) = score_descriptor(&signed.descriptor, &discovery_query)
+            .map_err(|message| error(StatusCode::BAD_REQUEST, message))?
+        {
+            results.push(AgentSearchResult {
+                descriptor: signed,
+                score: scored.score,
+                matched_terms: scored.matched_terms,
+            });
+        }
+    }
+    results.sort_by(|left, right| {
+        right.score.cmp(&left.score)
+            .then_with(|| left.descriptor.descriptor.agent_id.cmp(&right.descriptor.descriptor.agent_id))
+    });
+    results.truncate(limit);
+    Ok(Json(results))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1514,6 +1566,7 @@ fn app(state: AppState) -> Router {
         .route("/v1/agents/descriptors", post(publish_agent_descriptor))
         .route("/v1/agents/descriptors/{agent_id}", get(get_agent_descriptor))
         .route("/v1/agents/discover", get(discover_agents))
+        .route("/v1/agents/search", get(search_agents))
         .route("/v1/admin/agents/identities", post(register_agent_identity))
         .route("/v1/routes/resolve", get(resolve_routes))
         .route(
@@ -2823,6 +2876,19 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert!(no_match.as_array().unwrap().is_empty());
+
+        let (status, ranked) = send(
+            router.clone(),
+            "GET",
+            "/v1/agents/search?q=market+research".into(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ranked.as_array().unwrap().len(), 1);
+        assert!(ranked[0]["score"].as_u64().unwrap() > 0);
+        assert_eq!(ranked[0]["descriptor"]["descriptor"]["agent_id"], "agent-alpha");
+        assert_eq!(ranked[0]["matched_terms"].as_array().unwrap().len(), 2);
 
         // The identity binding and published descriptor survive a database reopen.
         drop(router);
