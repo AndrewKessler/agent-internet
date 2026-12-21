@@ -223,7 +223,9 @@ impl NeighbourStore {
                     && peer.peer_id != local_peer_id
                     && (peer.permissions.import_routes
                         || peer.permissions.export_routes
-                        || peer.permissions.membership_gossip)
+                        || peer.permissions.membership_gossip
+                        || peer.permissions.import_agent_descriptors
+                        || peer.permissions.export_agent_descriptors)
             })
             .map(|peer| peer.peer_id.clone())
             .collect();
