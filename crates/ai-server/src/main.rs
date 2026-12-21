@@ -770,6 +770,8 @@ struct NetworkPeerTopology {
     import_routes: bool,
     export_routes: bool,
     membership_gossip: bool,
+    import_agent_descriptors: bool,
+    export_agent_descriptors: bool,
     neighbour: Option<neighbour_store::NeighbourRecord>,
 }
 
@@ -916,6 +918,8 @@ async fn network_overview(
             import_routes: peer.permissions.import_routes,
             export_routes: peer.permissions.export_routes,
             membership_gossip: peer.permissions.membership_gossip,
+            import_agent_descriptors: peer.permissions.import_agent_descriptors,
+            export_agent_descriptors: peer.permissions.export_agent_descriptors,
             neighbour,
         });
     }
@@ -972,7 +976,9 @@ async fn request_peer_retry(
     if peer.status != ai_core::peer::PeerStatus::Approved
         || !(peer.permissions.import_routes
             || peer.permissions.export_routes
-            || peer.permissions.membership_gossip)
+            || peer.permissions.membership_gossip
+            || peer.permissions.import_agent_descriptors
+            || peer.permissions.export_agent_descriptors)
     {
         return Err(error(
             StatusCode::CONFLICT,
@@ -1097,6 +1103,8 @@ async fn verify_membership_candidate(
             import_routes: false,
             export_routes: false,
             membership_gossip: false,
+            import_agent_descriptors: false,
+            export_agent_descriptors: false,
         },
         max_imported_routes: 500,
         created_at: timestamp,
@@ -3214,6 +3222,8 @@ mod tests {
                 import_routes: false,
                 export_routes: false,
                 membership_gossip: true,
+                import_agent_descriptors: false,
+                export_agent_descriptors: false,
             },
             max_imported_routes: 100,
             created_at: timestamp,
@@ -3324,6 +3334,8 @@ mod tests {
         assert_eq!(created["permissions"]["import_routes"], false);
         assert_eq!(created["permissions"]["export_routes"], false);
         assert_eq!(created["permissions"]["membership_gossip"], false);
+        assert_eq!(created["permissions"]["import_agent_descriptors"], false);
+        assert_eq!(created["permissions"]["export_agent_descriptors"], false);
 
         tokio::time::timeout(std::time::Duration::from_secs(2), server)
             .await
@@ -3362,6 +3374,8 @@ mod tests {
         assert!(!restored.permissions.import_routes);
         assert!(!restored.permissions.export_routes);
         assert!(!restored.permissions.membership_gossip);
+        assert!(!restored.permissions.import_agent_descriptors);
+        assert!(!restored.permissions.export_agent_descriptors);
 
         let peers = state.peer_store.list().unwrap();
         let selected = state
@@ -3389,6 +3403,8 @@ mod tests {
         assert!(!approved_peer.permissions.import_routes);
         assert!(!approved_peer.permissions.export_routes);
         assert!(!approved_peer.permissions.membership_gossip);
+        assert!(!approved_peer.permissions.import_agent_descriptors);
+        assert!(!approved_peer.permissions.export_agent_descriptors);
 
         let peers = state.peer_store.list().unwrap();
         let selected = state
