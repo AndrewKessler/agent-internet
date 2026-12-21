@@ -758,9 +758,10 @@ mod network_tests {
     }
 
     /// Exercises a real TCP + hybrid TLS + mutual peer-authentication exchange.
-    /// Node A has no local route; the only matching route is held by node B.
+    /// Node A already has a local candidate and must still query node B when
+    /// explicit federated selection requests a neighbour refresh.
     #[tokio::test]
-    async fn two_node_federation_resolves_a_remote_only_service() {
+    async fn two_node_federation_refreshes_candidates_when_local_route_exists() {
         let directory = tempdir().unwrap();
         let now = now_secs();
         let registry = Arc::new(PeerCryptoRegistry::with_ed25519());
@@ -839,12 +840,25 @@ mod network_tests {
         let signed = SignedRouteAnnouncement::sign_with(announcement, &signer_b).unwrap();
         route_store_b.apply_announcement(&signed, now).unwrap();
 
-        assert!(
-            route_store_a
-                .candidate_envelopes("weather.lookup", now)
-                .unwrap()
-                .is_empty(),
-            "origin node must start without a local copy of the service route"
+        let local_announcement = RouteAnnouncement {
+            route_id: Uuid::new_v4(),
+            service_name: "weather.lookup".into(),
+            endpoint: "https://local-weather.example.test/mcp".into(),
+            capabilities: vec!["weather".into()],
+            constraints: serde_json::json!({"region":"local"}),
+            origin_id: "node-a".into(),
+            origin_signature_algorithm: signer_a.algorithm().into(),
+            origin_public_key: signer_a.public_key_hex().unwrap(),
+            sequence: 1,
+            issued_at: now,
+            expires_at: now + 3600,
+        };
+        let local_signed = SignedRouteAnnouncement::sign_with(local_announcement, &signer_a).unwrap();
+        route_store_a.apply_announcement(&local_signed, now).unwrap();
+        assert_eq!(
+            route_store_a.candidate_envelopes("weather.lookup", now).unwrap().len(),
+            1,
+            "origin node should begin with its own local route"
         );
 
         let (server_config, client_config) = test_tls_configs();
@@ -893,7 +907,7 @@ mod network_tests {
         let response = resolve_from_origin(
             "weather.lookup".into(),
             10,
-            false,
+            true,
             "node-a",
             signer_a,
             peer_store_a,
@@ -911,19 +925,19 @@ mod network_tests {
 
         assert_eq!(
             response.routes.len(),
-            1,
-            "federated resolution returned no routes; partial={}, neighbour_errors={:?}",
+            2,
+            "federated selection should preserve the local route and import the remote route; partial={}, neighbour_errors={:?}",
             response.partial,
             response.neighbour_errors
         );
-        assert_eq!(
-            response.routes[0].announcement.announcement.origin_id,
-            "node-b"
-        );
-        assert_eq!(
-            response.routes[0].announcement.announcement.service_name,
-            "weather.lookup"
-        );
+        let origins: Vec<&str> = response.routes.iter()
+            .map(|route| route.announcement.announcement.origin_id.as_str())
+            .collect();
+        assert!(origins.contains(&"node-a"));
+        assert!(origins.contains(&"node-b"));
+        assert!(response.routes.iter().all(|route|
+            route.announcement.announcement.service_name == "weather.lookup"
+        ));
         assert!(response.partial, "failed neighbour must mark response partial");
         assert!(
             response.neighbour_errors.iter().any(|error| error.peer_id == "node-c"),
@@ -937,13 +951,16 @@ mod network_tests {
             response.neighbour_errors.len() <= ai_core::federated_resolution::MAX_FEDERATED_RESOLVE_FANOUT,
             "neighbour errors must remain bounded by the fan-out limit"
         );
-        response.routes[0].verify().unwrap();
+        for route in &response.routes {
+            route.verify().unwrap();
+        }
 
         let imported = route_store_a
             .candidate_envelopes("weather.lookup", now_secs())
             .unwrap();
-        assert_eq!(imported.len(), 1);
-        assert_eq!(imported[0].announcement.announcement.origin_id, "node-b");
+        assert_eq!(imported.len(), 2);
+        assert!(imported.iter().any(|route| route.announcement.announcement.origin_id == "node-a"));
+        assert!(imported.iter().any(|route| route.announcement.announcement.origin_id == "node-b"));
     }
 
     /// Exercises recursive federation across A -> B -> C. The matching route
