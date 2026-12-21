@@ -1083,6 +1083,12 @@ mod network_tests {
         let server_coordinator = coordinator_b.clone();
 
         let server_client_config = client_config.clone();
+        let server_agent_descriptor_store = Arc::new(
+            crate::agent_descriptor_store::AgentDescriptorStore::open(
+                &directory.path().join("server-b-agent-descriptors.sqlite3"),
+            )
+            .unwrap(),
+        );
         let server_imported_agent_store = Arc::new(
             ImportedAgentDescriptorStore::open(
                 &directory.path().join("node-b-imported-agents.sqlite3"),
@@ -1107,6 +1113,7 @@ mod network_tests {
                 server_peer_store,
                 server_route_store,
                 server_membership_store,
+                server_agent_descriptor_store,
                 server_imported_agent_store,
                 server_registry,
                 "node-b",
@@ -1327,6 +1334,12 @@ mod network_tests {
         let c_coordinator = coordinator_c.clone();
         let c_server_config = server_config.clone();
         let c_client_config = client_config.clone();
+        let c_agent_descriptor_store = Arc::new(
+            crate::agent_descriptor_store::AgentDescriptorStore::open(
+                &directory.path().join("node-c-agent-descriptors.sqlite3"),
+            )
+            .unwrap(),
+        );
         let c_imported_agent_store = Arc::new(
             ImportedAgentDescriptorStore::open(
                 &directory.path().join("three-c-imported-agents.sqlite3"),
@@ -1351,6 +1364,7 @@ mod network_tests {
                 c_peer_store,
                 c_route_store,
                 c_membership_store_task,
+                c_agent_descriptor_store,
                 c_imported_agent_store,
                 c_registry,
                 "node-c",
@@ -1374,6 +1388,12 @@ mod network_tests {
         let b_coordinator = coordinator_b.clone();
         let b_server_config = server_config.clone();
         let b_client_config = client_config.clone();
+        let b_agent_descriptor_store = Arc::new(
+            crate::agent_descriptor_store::AgentDescriptorStore::open(
+                &directory.path().join("node-b-agent-descriptors.sqlite3"),
+            )
+            .unwrap(),
+        );
         let b_imported_agent_store = Arc::new(
             ImportedAgentDescriptorStore::open(
                 &directory.path().join("three-b-imported-agents.sqlite3"),
@@ -1398,6 +1418,7 @@ mod network_tests {
                 b_peer_store,
                 b_route_store,
                 b_membership_store,
+                b_agent_descriptor_store,
                 b_imported_agent_store,
                 b_registry,
                 "node-b",
