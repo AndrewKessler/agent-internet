@@ -177,6 +177,8 @@ mod tests {
                 import_routes: true,
                 export_routes: true,
                 membership_gossip: false,
+                import_agent_descriptors: false,
+                export_agent_descriptors: false,
             },
             max_imported_routes: 100,
             created_at: 1,
