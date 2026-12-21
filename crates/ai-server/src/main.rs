@@ -12,6 +12,7 @@ mod peer_store;
 mod peer_transport;
 mod peer_wire;
 mod route_exchange;
+mod route_evidence;
 mod route_store;
 
 use ai_core::HealthResponse;
