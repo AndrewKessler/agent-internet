@@ -5,6 +5,11 @@ use crate::{
     neighbour_store::NeighbourStore,
     peer_sessions::PeerSessions,
     peer_store::PeerStore,
+    imported_agent_descriptor_store::ImportedAgentDescriptorStore,
+    route_exchange::{
+        AgentFederatedSearchRequest, AgentFederatedSearchResponse,
+        AGENT_FEDERATED_SEARCH_PROTOCOL_VERSION,
+    },
     peer_transport::{
         AuthenticatedPeerChannel, connect_and_authenticate_peer, read_peer_frame, write_peer_frame,
     },
@@ -709,6 +714,123 @@ async fn query_neighbour(
     )
     .await
     .map_err(|_| "federated neighbour query timed out".to_string())?
+}
+
+
+/// Query active approved neighbours for their locally published agent descriptors.
+/// Responses are signature-verified and persisted with the immediate advertiser as provenance.
+pub async fn search_agent_descriptors_from_neighbours(
+    query: ai_core::agent_discovery::AgentDiscoveryQuery,
+    limit: usize,
+    local_peer_id: &str,
+    local_signer: Arc<PeerSigningKey>,
+    peer_store: Arc<PeerStore>,
+    imported_store: Arc<ImportedAgentDescriptorStore>,
+    neighbour_store: Arc<NeighbourStore>,
+    sessions: Arc<PeerSessions>,
+    crypto_registry: Arc<PeerCryptoRegistry>,
+    client_config: Arc<ClientConfig>,
+) -> Result<(bool, Vec<NeighbourResolveError>), String> {
+    let request = AgentFederatedSearchRequest {
+        protocol_version: AGENT_FEDERATED_SEARCH_PROTOCOL_VERSION,
+        query,
+        limit,
+    };
+    request.validate_bounds()?;
+
+    let peers = peer_store.list()?;
+    neighbour_store.refresh(&peers, local_peer_id, unix_now_secs())?;
+    let active_ids = neighbour_store
+        .list()?
+        .into_iter()
+        .filter(|record| record.active)
+        .map(|record| record.peer_id)
+        .collect::<std::collections::HashSet<_>>();
+    let mut eligible = peers
+        .into_iter()
+        .filter(|peer| {
+            peer.status == PeerStatus::Approved
+                && peer.permissions.import_agent_descriptors
+                && active_ids.contains(&peer.peer_id)
+        })
+        .collect::<Vec<_>>();
+    eligible.sort_by(|left, right| left.peer_id.cmp(&right.peer_id));
+    let mut partial = eligible.len() > MAX_FEDERATED_RESOLVE_FANOUT;
+    eligible.truncate(MAX_FEDERATED_RESOLVE_FANOUT);
+
+    let mut pending = JoinSet::new();
+    for peer in eligible {
+        let peer_id = peer.peer_id.clone();
+        let request = request.clone();
+        let local_id = local_peer_id.to_string();
+        let signer = local_signer.clone();
+        let peer_sessions = sessions.clone();
+        let registry = crypto_registry.clone();
+        let config = client_config.clone();
+        pending.spawn(async move {
+            let result = timeout(Duration::from_millis(MAX_FEDERATED_NEIGHBOUR_TIMEOUT_MS), async move {
+                let mut channel = connect_and_authenticate_peer(
+                    &peer, &local_id, &signer, &peer_sessions, &registry, config, unix_now_secs(),
+                ).await?;
+                write_peer_frame(
+                    channel.stream_mut(),
+                    &PeerWireMessage::AgentFederatedSearchRequest(request),
+                ).await?;
+                let message: PeerWireMessage = read_peer_frame(channel.stream_mut()).await?;
+                match message {
+                    PeerWireMessage::AgentFederatedSearchResponse(response) => {
+                        response.validate_bounds()?;
+                        Ok::<AgentFederatedSearchResponse, String>(response)
+                    }
+                    _ => Err("peer returned an unexpected response to federated agent search".into()),
+                }
+            }).await.map_err(|_| "federated agent-search neighbour timed out".to_string())
+                .and_then(|result| result);
+            (peer_id, result)
+        });
+    }
+
+    let mut errors = Vec::new();
+    while let Some(joined) = pending.join_next().await {
+        let (peer_id, result) = joined.map_err(|error| format!("federated agent-search task failed: {error}"))?;
+        match result {
+            Ok(response) => {
+                let Some(current_peer) = peer_store.get(&peer_id)? else {
+                    partial = true;
+                    push_error(&mut errors, &peer_id, "peer was removed during agent search");
+                    continue;
+                };
+                if current_peer.status != PeerStatus::Approved
+                    || !current_peer.permissions.import_agent_descriptors
+                {
+                    partial = true;
+                    push_error(&mut errors, &peer_id, "peer approval or import permission changed during agent search");
+                    continue;
+                }
+                if response.truncated {
+                    partial = true;
+                    push_error(&mut errors, &peer_id, "peer returned a bounded, truncated result set");
+                }
+                let mut rejected = false;
+                for signed in response.descriptors {
+                    if let Err(reason) = imported_store.import_descriptor(
+                        &signed, &current_peer, &crypto_registry, unix_now_secs(),
+                    ) {
+                        rejected = true;
+                        push_error(&mut errors, &peer_id, &reason);
+                    }
+                }
+                if rejected {
+                    partial = true;
+                }
+            }
+            Err(reason) => {
+                partial = true;
+                push_error(&mut errors, &peer_id, &reason);
+            }
+        }
+    }
+    Ok((partial, errors))
 }
 
 fn push_error(errors: &mut Vec<NeighbourResolveError>, peer_id: &str, reason: &str) {
