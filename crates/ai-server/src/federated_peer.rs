@@ -301,7 +301,7 @@ async fn resolve_origin_leader(
     }
 
     let mut response = FederatedResolveResponse {
-        protocol_version: ai_core::federated_resolution::FEDERATED_RESOLVE_PROTOCOL_VERSION,
+        protocol_version: request.protocol_version,
         request_id: request.request_id,
         responder_id: local_peer_id.to_string(),
         response_path: request.visited_nodes.clone(),
@@ -609,7 +609,7 @@ async fn execute_request(
     }
 
     let mut response = FederatedResolveResponse {
-        protocol_version: ai_core::federated_resolution::FEDERATED_RESOLVE_PROTOCOL_VERSION,
+        protocol_version: request.protocol_version,
         request_id: request.request_id,
         responder_id: local_peer_id.to_string(),
         response_path: forwarded.visited_nodes,
