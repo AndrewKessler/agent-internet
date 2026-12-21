@@ -213,6 +213,26 @@ mod tests {
     }
 
     #[test]
+    fn approved_peer_without_import_permission_is_not_eligible() {
+        let key = SigningKey::from_bytes(&[36; 32]);
+        let route = signed_route("remote-node", &key, 1_800_000_000);
+        let mut configured = peer("remote-node", &key, PeerStatus::Approved);
+        configured.permissions.import_routes = false;
+
+        assert!(
+            candidate_from_route(
+                &route,
+                Some("local-node"),
+                Some(&configured),
+                "weather.lookup",
+                1_800_000_001,
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+
+    #[test]
     fn wrong_service_and_expired_route_are_not_candidates() {
         let key = SigningKey::from_bytes(&[35; 32]);
         let route = signed_route("local-node", &key, 1_800_000_000);
