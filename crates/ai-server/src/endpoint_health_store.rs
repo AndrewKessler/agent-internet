@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Mutex};
 
@@ -81,7 +81,7 @@ impl EndpointHealthStore {
                 observation.origin_id,
                 observation.endpoint,
                 observation.observed_at,
-                i64::from(observation.success),
+                observation.success as i64,
                 observation.latency_ms.map(i64::from)
             ],
         )
