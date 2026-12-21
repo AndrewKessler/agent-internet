@@ -1208,10 +1208,14 @@ mod network_tests {
             .unwrap();
         });
 
-        let response = resolve_from_origin(
-            "weather.lookup".into(),
+        let response = resolve_discovery_from_origin(
+            ai_core::route_discovery::RouteDiscoveryQuery {
+                capabilities: vec!["weather".into()],
+                constraints: Some(serde_json::json!({"region":"global"})),
+                q: Some("weather".into()),
+                ..Default::default()
+            },
             10,
-            false,
             "node-a",
             signer_a,
             peer_store_a,
