@@ -1446,6 +1446,16 @@ struct RouteDiscoverySelectionResponse {
     scan_limit_reached: bool,
 }
 
+#[derive(Debug, Serialize)]
+struct FederatedRouteDiscoverySelectionResponse {
+    selection: Vec<RouteDiscoverySelectionResult>,
+    resolved_route_count: usize,
+    resolution_partial: bool,
+    neighbour_errors: Vec<ai_core::federated_resolution::NeighbourResolveError>,
+    responder_id: String,
+    request_id: Uuid,
+}
+
 #[derive(Debug, Deserialize)]
 struct EndpointHealthObservationRequest {
     service_name: String,
@@ -1685,6 +1695,89 @@ async fn select_routes_by_capability(
         selection,
         scanned_route_count,
         scan_limit_reached,
+    }))
+}
+
+
+/// Federated capability discovery. Remote nodes evaluate the same bounded
+/// query; imported routes are then re-admitted and ranked locally.
+async fn select_routes_by_capability_federated(
+    State(state): State<AppState>,
+    Json(request): Json<RouteDiscoverySelectionRequest>,
+) -> Result<Json<FederatedRouteDiscoverySelectionResponse>, (StatusCode, Json<ErrorResponse>)> {
+    request.query.validate()
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    let limit = request.limit.unwrap_or(20);
+    if !(1..=20).contains(&limit) {
+        return Err(error(StatusCode::BAD_REQUEST, "federated discovery limit must be between 1 and 20"));
+    }
+    let local_peer_id = state.node_id.as_deref().ok_or_else(|| error(
+        StatusCode::SERVICE_UNAVAILABLE, "federated discovery requires NODE_ID"
+    ))?;
+    let local_signer = state.local_signer.clone().ok_or_else(|| error(
+        StatusCode::SERVICE_UNAVAILABLE, "federated discovery requires NODE_PRIVATE_KEY_PATH"
+    ))?;
+    let client_config = state.peer_client_config.clone().ok_or_else(|| error(
+        StatusCode::SERVICE_UNAVAILABLE, "federated discovery requires PEER_TLS_TRUST_ROOTS_PATH"
+    ))?;
+
+    let resolution = crate::federated_peer::resolve_discovery_from_origin(
+        request.query.clone(), limit, local_peer_id, local_signer,
+        state.peer_store.clone(), state.route_store.clone(), state.neighbour_store.clone(),
+        state.peer_sessions.clone(), state.crypto_registry.clone(), client_config,
+        state.federated_coordinator.clone(),
+    ).await.map_err(|message| {
+        let status = if message.contains("expired") || message.contains("deadline") {
+            StatusCode::GATEWAY_TIMEOUT
+        } else if message.contains("capacity") || message.contains("waiter limit") {
+            StatusCode::TOO_MANY_REQUESTS
+        } else { StatusCode::BAD_GATEWAY };
+        error(status, message)
+    })?;
+
+    const MAX_LOCAL_DISCOVERY_SCAN: usize = 1_000;
+    let timestamp = now();
+    let envelopes = state.route_store
+        .all_candidate_envelopes(timestamp, MAX_LOCAL_DISCOVERY_SCAN)
+        .map_err(internal_error)?;
+    let mut evidence = Vec::new();
+    for envelope in envelopes {
+        let (advertiser_id, _, _) = envelope.immediate_advertiser();
+        let peer = state.peer_store.get(advertiser_id).map_err(internal_error)?;
+        if let Some((mut item, discovery_match)) = route_evidence::candidate_from_discovery_query(
+            &envelope, state.node_id.as_deref(), peer.as_ref(), &request.query, timestamp,
+        ).map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))? {
+            let health = state.endpoint_health_store.summary(
+                &item.route_id, &item.origin_id, &item.endpoint, timestamp,
+            ).map_err(internal_error)?;
+            item.candidate.availability_basis_points = health.availability_basis_points;
+            evidence.push((item, envelope.announcement, health, discovery_match));
+        }
+    }
+    let candidates = evidence.iter().map(|(item, _, _, _)| item.candidate.clone()).collect::<Vec<_>>();
+    let ranked = rank_providers(&candidates, &ProviderSelectionPolicy::default())
+        .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
+    let mut selection = Vec::with_capacity(ranked.len().min(limit));
+    for ranked_item in ranked.into_iter().take(limit) {
+        if let Some((item, route, health, discovery_match)) = evidence.iter()
+            .find(|(item, _, _, _)| item.candidate.provider_id == ranked_item.provider_id)
+        {
+            selection.push(RouteDiscoverySelectionResult {
+                route: route.clone(),
+                provenance: item.provenance.clone(),
+                score: ranked_item.score,
+                health: health.clone(),
+                discovery_match: discovery_match.clone(),
+            });
+        }
+    }
+    Ok(Json(FederatedRouteDiscoverySelectionResponse {
+        selection,
+        resolved_route_count: resolution.routes.len(),
+        resolution_partial: resolution.partial,
+        neighbour_errors: resolution.neighbour_errors,
+        responder_id: resolution.responder_id,
+        request_id: resolution.request_id,
     }))
 }
 
@@ -1930,6 +2023,7 @@ fn app(state: AppState) -> Router {
         .route("/v1/routes/resolve", get(resolve_routes))
         .route("/v1/routes/select", get(select_routes))
         .route("/v1/routes/discover/select", post(select_routes_by_capability))
+        .route("/v1/routes/discover/select/federated", post(select_routes_by_capability_federated))
         .route("/v1/routes/select/federated", get(select_routes_federated))
         .route("/v1/admin/endpoint-health/observations", post(record_endpoint_health_observation))
         .route("/v1/admin/routes/probe", post(probe_route_endpoint))
