@@ -644,6 +644,15 @@ where
                 if signed.descriptor.expires_at.is_some_and(|expiry| expiry <= unix_now().max(0) as u64) {
                     continue;
                 }
+                let Some(binding) = agent_descriptor_store.identity(&signed.descriptor.agent_id)? else {
+                    continue;
+                };
+                if binding.signature_algorithm != signed.signature_algorithm
+                    || binding.public_key != signed.public_key
+                {
+                    continue;
+                }
+                signed.verify(&crypto_registry)?;
                 if let Some(score) = score_descriptor(&signed.descriptor, &request.query)? {
                     scored.push((score.score, signed.descriptor.agent_id.clone(), signed));
                 }
@@ -1036,6 +1045,31 @@ mod tests {
     use serde_json::json;
     use tempfile::tempdir;
     use uuid::Uuid;
+
+    #[test]
+    fn federated_agent_search_request_rejects_invalid_bounds_and_empty_queries() {
+        let valid = AgentFederatedSearchRequest {
+            protocol_version: AGENT_FEDERATED_SEARCH_PROTOCOL_VERSION,
+            query: AgentDiscoveryQuery {
+                capability: Some("market-analysis".into()),
+                text: None,
+            },
+            limit: 20,
+        };
+        valid.validate_bounds().unwrap();
+
+        let mut invalid = valid.clone();
+        invalid.protocol_version += 1;
+        assert!(invalid.validate_bounds().is_err());
+
+        let mut invalid = valid.clone();
+        invalid.limit = 101;
+        assert!(invalid.validate_bounds().is_err());
+
+        let mut invalid = valid;
+        invalid.query.capability = None;
+        assert!(invalid.validate_bounds().is_err());
+    }
 
     fn peer_record(key: &SigningKey, peer_id: &str) -> PeerRecord {
         PeerRecord {
