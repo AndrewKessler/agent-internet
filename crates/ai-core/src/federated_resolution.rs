@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const FEDERATED_RESOLVE_PROTOCOL_VERSION: u16 = 1;
+pub const FEDERATED_DISCOVERY_PROTOCOL_VERSION: u16 = 2;
 pub const MAX_FEDERATED_RESOLVE_HOPS: u8 = 4;
 pub const MAX_FEDERATED_RESOLVE_FANOUT: usize = 3;
 pub const MAX_FEDERATED_RESOLVE_RESULTS: usize = 20;
@@ -60,7 +61,7 @@ impl FederatedResolveRequest {
     ) -> Result<Self, String> {
         query.validate()?;
         let request = Self {
-            protocol_version: FEDERATED_RESOLVE_PROTOCOL_VERSION,
+            protocol_version: FEDERATED_DISCOVERY_PROTOCOL_VERSION,
             request_id: Uuid::new_v4(),
             service_name: "__route_discovery_v1__".into(),
             discovery_query: Some(query),
@@ -114,16 +115,21 @@ impl FederatedResolveRequest {
     }
 
     fn validate_common(&self, now_ms: i64) -> Result<(), String> {
-        if self.protocol_version != FEDERATED_RESOLVE_PROTOCOL_VERSION {
-            return Err("unsupported federated resolve protocol version".into());
-        }
         if let Some(query) = &self.discovery_query {
+            if self.protocol_version != FEDERATED_DISCOVERY_PROTOCOL_VERSION {
+                return Err("unsupported federated discovery protocol version".into());
+            }
             if self.service_name != "__route_discovery_v1__" {
                 return Err("discovery request service marker is invalid".into());
             }
             query.validate()?;
-        } else if self.service_name.trim().is_empty() || self.service_name.len() > 253 {
-            return Err("service name must contain 1 to 253 characters".into());
+        } else {
+            if self.protocol_version != FEDERATED_RESOLVE_PROTOCOL_VERSION {
+                return Err("unsupported federated resolve protocol version".into());
+            }
+            if self.service_name.trim().is_empty() || self.service_name.len() > 253 {
+                return Err("service name must contain 1 to 253 characters".into());
+            }
         }
         if self.requester_id.trim().is_empty() || self.requester_id.len() > 128 {
             return Err("requester ID must contain 1 to 128 characters".into());
