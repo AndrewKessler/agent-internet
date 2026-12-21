@@ -173,3 +173,8 @@ M4.6 adds an operator-authenticated, read-only local network overview covering p
 ## M4.5 operational peer management
 
 M4.5 adds a combined operator peer-health view, explicit retry recovery for approved and permissioned peers, and a persistent bounded audit history of peer-management actions. Retry requests clear backoff but do not activate peers or initiate connections; the normal sync loop remains responsible for selection. See [M4.5 operational peer management](docs/m4.5-operational-peer-management.md).
+
+
+## M6.6 persistent endpoint-health evidence
+
+M6.6 adds a persistent, route-bound endpoint-health observation store. An operator-authenticated observer reports success/failure and latency for an active route using `POST /v1/admin/endpoint-health/observations`; the server derives the endpoint from the currently verified signed route rather than accepting a caller-supplied URL. The route selector incorporates availability only after at least three observations in the rolling 24-hour window and a latest observation no older than five minutes. Missing or stale health remains unknown. This increment provides trusted-observer ingestion and scoring integration, not an outbound probe runner; the observer must be a locally trusted probe process. See [M6 provider selection policy](docs/m6-provider-selection-policy.md).
