@@ -718,6 +718,150 @@ async fn search_agents(
     Ok(Json(results))
 }
 
+
+#[derive(Debug, Serialize)]
+struct FederatedAgentSearchResult {
+    descriptor: SignedAgentDescriptor,
+    score: u32,
+    matched_terms: Vec<String>,
+    source: String,
+    advertiser_peer_id: Option<String>,
+    signature_verified: bool,
+    identity_bound: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct FederatedAgentSearchResponse {
+    results: Vec<FederatedAgentSearchResult>,
+    partial: bool,
+    neighbour_errors: Vec<ai_core::federated_resolution::NeighbourResolveError>,
+}
+
+async fn search_agents_federated(
+    State(state): State<AppState>,
+    Query(query): Query<AgentSearchQuery>,
+) -> Result<Json<FederatedAgentSearchResponse>, (StatusCode, Json<ErrorResponse>)> {
+    let limit = query.limit.unwrap_or(20);
+    if !(1..=100).contains(&limit) {
+        return Err(error(StatusCode::BAD_REQUEST, "limit must be between 1 and 100"));
+    }
+    let discovery_query = AgentDiscoveryQuery {
+        capability: query.capability,
+        text: query.q,
+    };
+    // Validate query before any network work.
+    route_exchange::AgentFederatedSearchRequest {
+        protocol_version: route_exchange::AGENT_FEDERATED_SEARCH_PROTOCOL_VERSION,
+        query: discovery_query.clone(),
+        limit,
+    }
+    .validate_bounds()
+    .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+
+    let local_peer_id = state.node_id.as_deref().ok_or_else(|| {
+        error(StatusCode::SERVICE_UNAVAILABLE, "federated agent search requires NODE_ID")
+    })?;
+    let local_signer = state.local_signer.clone().ok_or_else(|| {
+        error(StatusCode::SERVICE_UNAVAILABLE, "federated agent search requires NODE_PRIVATE_KEY_PATH")
+    })?;
+    let client_config = state.peer_client_config.clone().ok_or_else(|| {
+        error(StatusCode::SERVICE_UNAVAILABLE, "federated agent search requires PEER_TLS_TRUST_ROOTS_PATH")
+    })?;
+    let (mut partial, neighbour_errors) = federated_peer::search_agent_descriptors_from_neighbours(
+        discovery_query.clone(),
+        limit,
+        local_peer_id,
+        local_signer,
+        state.peer_store.clone(),
+        state.imported_agent_descriptor_store.clone(),
+        state.neighbour_store.clone(),
+        state.peer_sessions.clone(),
+        state.crypto_registry.clone(),
+        client_config,
+    )
+    .await
+    .map_err(|message| error(StatusCode::BAD_GATEWAY, message))?;
+
+    let timestamp = now().max(0) as u64;
+    let peers = state.peer_store.list().map_err(internal_error)?;
+    let local_descriptors = state.agent_descriptor_store.list_descriptors().map_err(internal_error)?;
+    let mut local_ids = std::collections::HashSet::new();
+    let mut results = Vec::new();
+
+    for signed in local_descriptors {
+        if signed.descriptor.expires_at.is_some_and(|expiry| expiry <= timestamp) {
+            continue;
+        }
+        signed.verify(&state.crypto_registry).map_err(internal_error)?;
+        let Some(scored) = score_descriptor(&signed.descriptor, &discovery_query)
+            .map_err(|message| error(StatusCode::BAD_REQUEST, message))?
+        else {
+            continue;
+        };
+        let agent_id = signed.descriptor.agent_id.clone();
+        local_ids.insert(agent_id.clone());
+        let binding = state.agent_descriptor_store.identity(&agent_id).map_err(internal_error)?;
+        let identity_bound = binding.is_some_and(|binding| {
+            binding.signature_algorithm == signed.signature_algorithm
+                && binding.public_key == signed.public_key
+        });
+        results.push(FederatedAgentSearchResult {
+            descriptor: signed,
+            score: scored.score,
+            matched_terms: scored.matched_terms,
+            source: "local".into(),
+            advertiser_peer_id: None,
+            signature_verified: true,
+            identity_bound,
+        });
+    }
+
+    let imported = state.imported_agent_descriptor_store
+        .list_eligible(&peers, &state.crypto_registry, now())
+        .map_err(internal_error)?;
+    for record in imported {
+        let signed = record.signed_descriptor;
+        if signed.descriptor.expires_at.is_some_and(|expiry| expiry <= timestamp)
+            || local_ids.contains(&signed.descriptor.agent_id)
+        {
+            continue;
+        }
+        let Some(scored) = score_descriptor(&signed.descriptor, &discovery_query)
+            .map_err(|message| error(StatusCode::BAD_REQUEST, message))?
+        else {
+            continue;
+        };
+        let binding = state.agent_descriptor_store
+            .identity(&signed.descriptor.agent_id)
+            .map_err(internal_error)?;
+        let identity_bound = binding.is_some_and(|binding| {
+            binding.signature_algorithm == signed.signature_algorithm
+                && binding.public_key == signed.public_key
+        });
+        results.push(FederatedAgentSearchResult {
+            descriptor: signed,
+            score: scored.score,
+            matched_terms: scored.matched_terms,
+            source: "peer_advertised".into(),
+            advertiser_peer_id: Some(record.advertiser_peer_id),
+            signature_verified: true,
+            identity_bound,
+        });
+    }
+
+    results.sort_by(|left, right| {
+        right.score.cmp(&left.score)
+            .then_with(|| left.descriptor.descriptor.agent_id.cmp(&right.descriptor.descriptor.agent_id))
+            .then_with(|| left.advertiser_peer_id.cmp(&right.advertiser_peer_id))
+    });
+    results.truncate(limit);
+    Ok(Json(FederatedAgentSearchResponse {
+        results,
+        partial,
+        neighbour_errors,
+    }))
+}
+
 #[derive(Debug, Deserialize)]
 struct CreatePeerRequest {
     peer_id: String,
@@ -2274,6 +2418,7 @@ fn app(state: AppState) -> Router {
         )
         .route("/v1/agents/discover", get(discover_agents))
         .route("/v1/agents/search", get(search_agents))
+        .route("/v1/agents/search/federated", get(search_agents_federated))
         .route("/v1/admin/agents/identities", post(register_agent_identity))
         .route("/v1/routes/resolve", get(resolve_routes))
         .route("/v1/routes/select", get(select_routes))
@@ -2405,6 +2550,7 @@ async fn main() {
         let peer_store = state.peer_store.clone();
         let route_store = state.route_store.clone();
         let membership_store = state.membership_store.clone();
+        let agent_descriptor_store = state.agent_descriptor_store.clone();
         let imported_agent_descriptor_store = state.imported_agent_descriptor_store.clone();
         let neighbour_store = state.neighbour_store.clone();
         let crypto_registry = state.crypto_registry.clone();
@@ -2420,6 +2566,7 @@ async fn main() {
                 peer_store,
                 route_store,
                 membership_store,
+                agent_descriptor_store,
                 neighbour_store,
                 crypto_registry,
                 sessions,
