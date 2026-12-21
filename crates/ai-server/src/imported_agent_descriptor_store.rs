@@ -445,4 +445,95 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn enforces_per_peer_quota_without_charging_for_readvertisements() {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            ImportedAgentDescriptorStore::open(&directory.path().join("peer-quota.sqlite3"))
+                .unwrap();
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let peer = advertiser("peer-a", PeerStatus::Approved, true);
+
+        let existing = signed_descriptor("agent:quota:existing", None);
+        store
+            .import_descriptor(&existing, &peer, &registry, 100)
+            .unwrap();
+
+        // Seed the remaining quota slots with test records.
+        {
+            let db = store.db.lock().unwrap();
+            for index in 1..MAX_IMPORTED_AGENT_DESCRIPTORS_PER_PEER {
+                db.execute(
+                    "INSERT INTO imported_agent_descriptors
+                     (agent_id, advertiser_peer_id, signature_algorithm,
+                      public_key, payload, received_at, expires_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    rusqlite::params![
+                        format!("agent:quota:{index}"),
+                        "peer-a",
+                        "ed25519",
+                        "11".repeat(32),
+                        "{}",
+                        100,
+                        Option::<i64>::None
+                    ],
+                )
+                .unwrap();
+            }
+        }
+
+        // Updating an existing advertisement must not consume another slot.
+        store
+            .import_descriptor(&existing, &peer, &registry, 101)
+            .unwrap();
+
+        let additional = signed_descriptor("agent:quota:additional", None);
+        let error = store
+            .import_descriptor(&additional, &peer, &registry, 102)
+            .unwrap_err();
+
+        assert!(error.contains("per-peer"));
+    }
+
+    #[test]
+    fn enforces_global_imported_descriptor_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            ImportedAgentDescriptorStore::open(&directory.path().join("global-quota.sqlite3"))
+                .unwrap();
+        let registry = PeerCryptoRegistry::with_ed25519();
+
+        // Seed the global store to its exact capacity.
+        {
+            let db = store.db.lock().unwrap();
+            for index in 0..MAX_IMPORTED_AGENT_DESCRIPTORS_GLOBAL {
+                db.execute(
+                    "INSERT INTO imported_agent_descriptors
+                     (agent_id, advertiser_peer_id, signature_algorithm,
+                      public_key, payload, received_at, expires_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    rusqlite::params![
+                        format!("agent:global:{index}"),
+                        format!("peer-{index}"),
+                        "ed25519",
+                        "11".repeat(32),
+                        "{}",
+                        100,
+                        Option::<i64>::None
+                    ],
+                )
+                .unwrap();
+            }
+        }
+
+        let peer = advertiser("new-peer", PeerStatus::Approved, true);
+        let signed = signed_descriptor("agent:global:additional", None);
+
+        let error = store
+            .import_descriptor(&signed, &peer, &registry, 101)
+            .unwrap_err();
+
+        assert!(error.contains("global"));
+    }
 }

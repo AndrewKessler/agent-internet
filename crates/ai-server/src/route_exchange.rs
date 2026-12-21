@@ -1580,31 +1580,76 @@ mod tests {
         let database = directory.path().join("descriptor-export.sqlite3");
         let registry = PeerCryptoRegistry::with_ed25519();
         let store = AgentDescriptorStore::open(&database).unwrap();
-        let signed = signed_agent_descriptor(&registry, "agent:local:export");
-        store
-            .register_identity(&crate::agent_descriptor_store::AgentIdentityBinding {
-                agent_id: signed.descriptor.agent_id.clone(),
-                signature_algorithm: signed.signature_algorithm.clone(),
-                public_key: signed.public_key.clone(),
-            })
-            .unwrap();
-        store
-            .put_descriptor(&signed.descriptor.agent_id, &signed)
-            .unwrap();
+
+        let mut expected_ids = Vec::new();
+
+        // Create 33 locally published descriptors.
+        for index in 0..33 {
+            let agent_id = format!("agent:local:export:{index:02}");
+            let signed = signed_agent_descriptor(&registry, &agent_id);
+
+            store
+                .register_identity(&crate::agent_descriptor_store::AgentIdentityBinding {
+                    agent_id: signed.descriptor.agent_id.clone(),
+                    signature_algorithm: signed.signature_algorithm.clone(),
+                    public_key: signed.public_key.clone(),
+                })
+                .unwrap();
+
+            store.put_descriptor(&agent_id, &signed).unwrap();
+            expected_ids.push(agent_id);
+        }
 
         let peer_key = SigningKey::from_bytes(&[212u8; 32]);
         let mut peer = peer_record(&peer_key, "node-b");
+
+        // Export must be denied without explicit permission.
         peer.permissions.export_agent_descriptors = false;
         assert!(
             build_agent_descriptor_export_batch(&peer, &store, 1_900_000_000, None)
                 .unwrap_err()
                 .contains("not approved")
         );
+
         peer.permissions.export_agent_descriptors = true;
-        let batch =
+
+        // Page 1: descriptors 0–15.
+        let first =
             build_agent_descriptor_export_batch(&peer, &store, 1_900_000_000, None).unwrap();
-        assert_eq!(batch.descriptors, vec![signed]);
-        assert_eq!(batch.next_cursor, None);
+
+        assert_eq!(first.descriptors.len(), 16);
+        assert_eq!(first.next_cursor, Some(16));
+
+        // Page 2: descriptors 16–31.
+        let second =
+            build_agent_descriptor_export_batch(&peer, &store, 1_900_000_000, first.next_cursor)
+                .unwrap();
+
+        assert_eq!(second.descriptors.len(), 16);
+        assert_eq!(second.next_cursor, Some(32));
+
+        // Page 3: final descriptor.
+        let third =
+            build_agent_descriptor_export_batch(&peer, &store, 1_900_000_000, second.next_cursor)
+                .unwrap();
+
+        assert_eq!(third.descriptors.len(), 1);
+        assert_eq!(third.next_cursor, None);
+
+        // Confirm all descriptors were exported in order, exactly once.
+        let exported_ids: Vec<String> = first
+            .descriptors
+            .iter()
+            .chain(second.descriptors.iter())
+            .chain(third.descriptors.iter())
+            .map(|signed| signed.descriptor.agent_id.clone())
+            .collect();
+
+        assert_eq!(exported_ids, expected_ids);
+
+        let unique_ids: std::collections::HashSet<_> = exported_ids.iter().collect();
+
+        assert_eq!(unique_ids.len(), 33);
     }
 }
 
