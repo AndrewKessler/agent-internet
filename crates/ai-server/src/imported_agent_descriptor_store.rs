@@ -354,6 +354,17 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        assert!(
+            store
+                .list_eligible(
+                    &[advertiser("peer-a", PeerStatus::Revoked, true)],
+                    &registry,
+                    101
+                )
+                .unwrap()
+                .is_empty(),
+            "revoked advertisers must immediately become ineligible"
+        );
     }
 
     #[test]
