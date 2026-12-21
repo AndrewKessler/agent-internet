@@ -1451,6 +1451,7 @@ struct FederatedRouteDiscoverySelectionResponse {
     selection: Vec<RouteDiscoverySelectionResult>,
     resolved_route_count: usize,
     resolution_partial: bool,
+    scan_limit_reached: bool,
     neighbour_errors: Vec<ai_core::federated_resolution::NeighbourResolveError>,
     responder_id: String,
     request_id: Uuid,
@@ -1740,6 +1741,7 @@ async fn select_routes_by_capability_federated(
     let envelopes = state.route_store
         .all_candidate_envelopes(timestamp, MAX_LOCAL_DISCOVERY_SCAN)
         .map_err(internal_error)?;
+    let scan_limit_reached = envelopes.len() == MAX_LOCAL_DISCOVERY_SCAN;
     let mut evidence = Vec::new();
     for envelope in envelopes {
         let (advertiser_id, _, _) = envelope.immediate_advertiser();
@@ -1774,7 +1776,8 @@ async fn select_routes_by_capability_federated(
     Ok(Json(FederatedRouteDiscoverySelectionResponse {
         selection,
         resolved_route_count: resolution.routes.len(),
-        resolution_partial: resolution.partial,
+        resolution_partial: resolution.partial || scan_limit_reached,
+        scan_limit_reached,
         neighbour_errors: resolution.neighbour_errors,
         responder_id: resolution.responder_id,
         request_id: resolution.request_id,
