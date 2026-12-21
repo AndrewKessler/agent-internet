@@ -6,6 +6,7 @@ pub const OBSERVATION_WINDOW_SECS: i64 = 24 * 60 * 60;
 pub const OBSERVATION_FRESHNESS_SECS: i64 = 5 * 60;
 pub const OBSERVATION_RETENTION_SECS: i64 = 7 * 24 * 60 * 60;
 pub const MIN_OBSERVATIONS_FOR_AVAILABILITY: u32 = 3;
+pub const MIN_OBSERVATION_INTERVAL_SECS: i64 = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EndpointHealthSummary {
@@ -72,6 +73,15 @@ impl EndpointHealthStore {
         }
 
         let db = self.db.lock().map_err(|_| "endpoint health database lock poisoned")?;
+        let previous: Option<i64> = db.query_row(
+            "SELECT MAX(observed_at) FROM endpoint_health_observations
+             WHERE route_id = ?1 AND origin_id = ?2 AND endpoint = ?3",
+            params![observation.route_id, observation.origin_id, observation.endpoint],
+            |row| row.get(0),
+        ).map_err(|error| error.to_string())?;
+        if previous.is_some_and(|last| observation.observed_at.saturating_sub(last) < MIN_OBSERVATION_INTERVAL_SECS) {
+            return Err("endpoint observations must be at least 10 seconds apart".into());
+        }
         db.execute(
             "INSERT INTO endpoint_health_observations
              (route_id, origin_id, endpoint, observed_at, success, latency_ms)
@@ -180,11 +190,11 @@ mod tests {
         let store = EndpointHealthStore::open(&directory.path().join("health.sqlite3")).unwrap();
         store.record(&observation(100, true, Some(50))).unwrap();
         store.record(&observation(110, false, None)).unwrap();
-        let insufficient = store.summary("route-1", "node-a", "https://service.example.test/mcp", 120).unwrap();
+        let insufficient = store.summary("route-1", "node-a", "https://service.example.test/mcp", 125).unwrap();
         assert_eq!(insufficient.sample_count, 2);
         assert_eq!(insufficient.availability_basis_points, None);
 
-        store.record(&observation(115, true, Some(70))).unwrap();
+        store.record(&observation(120, true, Some(70))).unwrap();
         let measured = store.summary("route-1", "node-a", "https://service.example.test/mcp", 120).unwrap();
         assert_eq!(measured.sample_count, 3);
         assert_eq!(measured.success_count, 2);
@@ -195,7 +205,7 @@ mod tests {
             "route-1",
             "node-a",
             "https://service.example.test/mcp",
-            120 + OBSERVATION_FRESHNESS_SECS + 1,
+            125 + OBSERVATION_FRESHNESS_SECS + 1,
         ).unwrap();
         assert_eq!(stale.availability_basis_points, None);
     }
@@ -204,11 +214,11 @@ mod tests {
     fn endpoint_identity_is_part_of_the_health_key() {
         let directory = tempdir().unwrap();
         let store = EndpointHealthStore::open(&directory.path().join("identity.sqlite3")).unwrap();
-        for at in 1..=3 {
+        for at in [10, 20, 30] {
             store.record(&observation(at, true, Some(10))).unwrap();
         }
         let changed_endpoint = store.summary(
-            "route-1", "node-a", "https://other.example.test/mcp", 3
+            "route-1", "node-a", "https://other.example.test/mcp", 30
         ).unwrap();
         assert_eq!(changed_endpoint.sample_count, 0);
         assert_eq!(changed_endpoint.availability_basis_points, None);
@@ -224,6 +234,15 @@ mod tests {
     }
 
     #[test]
+    fn rejects_observations_that_are_too_close_together() {
+        let directory = tempdir().unwrap();
+        let store = EndpointHealthStore::open(&directory.path().join("spacing.sqlite3")).unwrap();
+        store.record(&observation(100, true, Some(10))).unwrap();
+        assert!(store.record(&observation(109, true, Some(10))).is_err());
+        store.record(&observation(110, true, Some(10))).unwrap();
+    }
+
+    #[test]
     fn observations_survive_reopening_the_database() {
         let directory = tempdir().unwrap();
         let path = directory.path().join("persistent.sqlite3");
@@ -235,7 +254,7 @@ mod tests {
         }
         let reopened = EndpointHealthStore::open(&path).unwrap();
         let summary = reopened.summary(
-            "route-1", "node-a", "https://service.example.test/mcp", 3
+            "route-1", "node-a", "https://service.example.test/mcp", 30
         ).unwrap();
         assert_eq!(summary.availability_basis_points, Some(10_000));
         assert_eq!(summary.sample_count, 3);
