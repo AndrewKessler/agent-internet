@@ -87,7 +87,9 @@ impl ImportedAgentDescriptorStore {
         let expires_at = signed
             .descriptor
             .expires_at
-            .map(|expiry| i64::try_from(expiry).map_err(|_| "descriptor expiry exceeds storage range"))
+            .map(|expiry| {
+                i64::try_from(expiry).map_err(|_| "descriptor expiry exceeds storage range")
+            })
             .transpose()?;
         let payload = serde_json::to_string(signed).map_err(|error| error.to_string())?;
         if payload.len() > MAX_IMPORTED_AGENT_DESCRIPTOR_BYTES {
@@ -113,7 +115,9 @@ impl ImportedAgentDescriptorStore {
 
         if let Some((algorithm, public_key)) = existing {
             if algorithm != signed.signature_algorithm || public_key != signed.public_key {
-                return Err("imported agent signing identity cannot be changed by an update".into());
+                return Err(
+                    "imported agent signing identity cannot be changed by an update".into(),
+                );
             }
         } else {
             let peer_count: i64 = transaction
@@ -127,7 +131,11 @@ impl ImportedAgentDescriptorStore {
                 return Err("per-peer imported agent descriptor quota reached".into());
             }
             let global_count: i64 = transaction
-                .query_row("SELECT COUNT(*) FROM imported_agent_descriptors", [], |row| row.get(0))
+                .query_row(
+                    "SELECT COUNT(*) FROM imported_agent_descriptors",
+                    [],
+                    |row| row.get(0),
+                )
                 .map_err(|error| error.to_string())?;
             if global_count as usize >= MAX_IMPORTED_AGENT_DESCRIPTORS_GLOBAL {
                 return Err("global imported agent descriptor limit reached".into());
@@ -244,8 +252,7 @@ mod tests {
             expires_at: expiry,
         };
         let registry = PeerCryptoRegistry::with_ed25519();
-        let signer =
-            PeerSigningKey::from_secret(&registry, "ed25519", vec![0x71; 32]).unwrap();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x71; 32]).unwrap();
         SignedAgentDescriptor::sign(descriptor, &signer).unwrap()
     }
 
@@ -303,17 +310,19 @@ mod tests {
             .list_eligible(&peers, &registry, 1_900_000_002)
             .unwrap();
         assert_eq!(records.len(), 2);
-        assert_eq!(records[0].signed_descriptor.descriptor.agent_id, "agent:remote:1");
+        assert_eq!(
+            records[0].signed_descriptor.descriptor.agent_id,
+            "agent:remote:1"
+        );
         assert_ne!(records[0].advertiser_peer_id, records[1].advertiser_peer_id);
     }
 
     #[test]
     fn current_peer_approval_and_permission_are_rechecked_on_reads() {
         let directory = tempfile::tempdir().unwrap();
-        let store = ImportedAgentDescriptorStore::open(
-            &directory.path().join("imported-agents.sqlite3"),
-        )
-        .unwrap();
+        let store =
+            ImportedAgentDescriptorStore::open(&directory.path().join("imported-agents.sqlite3"))
+                .unwrap();
         let registry = PeerCryptoRegistry::with_ed25519();
         let signed = signed_descriptor("agent:remote:2", None);
         store
@@ -414,7 +423,9 @@ mod tests {
         let registry = PeerCryptoRegistry::with_ed25519();
         let signed = signed_descriptor("agent:remote:4", None);
         let peer = advertiser("peer-a", PeerStatus::Approved, true);
-        store.import_descriptor(&signed, &peer, &registry, 100).unwrap();
+        store
+            .import_descriptor(&signed, &peer, &registry, 100)
+            .unwrap();
 
         let mut replacement = signed;
         replacement.public_key = "22".repeat(32);
