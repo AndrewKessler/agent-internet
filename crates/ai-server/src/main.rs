@@ -1519,6 +1519,15 @@ async fn probe_route_endpoint(
     }
 
     let route = &envelope.announcement.announcement;
+    let previous = state.endpoint_health_store.summary(
+        &route.route_id.to_string(),
+        &route.origin_id,
+        &route.endpoint,
+        timestamp,
+    ).map_err(internal_error)?;
+    if previous.last_observed_at.is_some_and(|last| timestamp.saturating_sub(last) < endpoint_health_store::MIN_OBSERVATION_INTERVAL_SECS) {
+        return Err(error(StatusCode::TOO_MANY_REQUESTS, "route endpoint was probed too recently"));
+    }
     let latency_ms = endpoint_probe::probe_endpoint(&route.endpoint, &allowed_hosts)
         .await
         .map_err(|message| error(StatusCode::FORBIDDEN, message))?;
