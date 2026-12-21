@@ -1,4 +1,5 @@
 mod agent_descriptor_store;
+mod endpoint_health_store;
 mod bootstrap;
 mod federated_peer;
 mod federated_resolution;
@@ -56,6 +57,7 @@ struct AppState {
     peer_audit_store: Arc<peer_audit_store::PeerAuditStore>,
     observability_store: Arc<network_observability::NetworkObservabilityStore>,
     agent_descriptor_store: Arc<agent_descriptor_store::AgentDescriptorStore>,
+    endpoint_health_store: Arc<endpoint_health_store::EndpointHealthStore>,
     federated_coordinator: Arc<federated_resolution::FederatedResolveCoordinator>,
     peer_client_config: Option<Arc<rustls::ClientConfig>>,
     peer_sessions: Arc<peer_sessions::PeerSessions>,
@@ -121,6 +123,7 @@ impl AppState {
         let peer_audit_store = peer_audit_store::PeerAuditStore::open(path)?;
         let observability_store = network_observability::NetworkObservabilityStore::open(path)?;
         let agent_descriptor_store = agent_descriptor_store::AgentDescriptorStore::open(path)?;
+        let endpoint_health_store = endpoint_health_store::EndpointHealthStore::open(path)?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             peer_store: Arc::new(peer_store),
@@ -130,6 +133,7 @@ impl AppState {
             peer_audit_store: Arc::new(peer_audit_store),
             observability_store: Arc::new(observability_store),
             agent_descriptor_store: Arc::new(agent_descriptor_store),
+            endpoint_health_store: Arc::new(endpoint_health_store),
             federated_coordinator: Arc::new(
                 federated_resolution::FederatedResolveCoordinator::new(),
             ),
@@ -1400,6 +1404,66 @@ struct RouteSelectionResult {
     route: SignedRouteAnnouncement,
     provenance: route_evidence::RouteProvenance,
     score: ProviderScoreBreakdown,
+    health: Option<endpoint_health_store::EndpointHealthSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EndpointHealthObservationRequest {
+    service_name: String,
+    route_id: String,
+    origin_id: String,
+    success: bool,
+    latency_ms: Option<u32>,
+}
+
+/// Accept a result from an operator-controlled endpoint observer. The caller
+/// identifies a route, never a URL; the endpoint is taken from the verified
+/// signed route currently held in the local cache.
+async fn record_endpoint_health_observation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<EndpointHealthObservationRequest>,
+) -> Result<Json<endpoint_health_store::EndpointHealthSummary>, (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    if request.service_name.trim().is_empty() || request.service_name.len() > 253 {
+        return Err(error(StatusCode::BAD_REQUEST, "service_name must contain 1 to 253 characters"));
+    }
+    let route_id = Uuid::parse_str(&request.route_id)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "route_id must be a UUID"))?;
+    let timestamp = now();
+    let envelopes = state.route_store
+        .candidate_envelopes(&request.service_name, timestamp)
+        .map_err(internal_error)?;
+    let envelope = envelopes.into_iter().find(|envelope| {
+        envelope.announcement.announcement.route_id == route_id
+            && envelope.announcement.announcement.origin_id == request.origin_id
+    }).ok_or_else(|| error(StatusCode::NOT_FOUND, "active route not found"))?;
+    let (advertiser_id, _, _) = envelope.immediate_advertiser();
+    let peer = state.peer_store.get(advertiser_id).map_err(internal_error)?;
+    route_evidence::candidate_from_route(
+        &envelope,
+        state.node_id.as_deref(),
+        peer.as_ref(),
+        &request.service_name,
+        timestamp,
+    ).map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?
+      .ok_or_else(|| error(StatusCode::FORBIDDEN, "route provenance is not eligible for health observation"))?;
+
+    let route = &envelope.announcement.announcement;
+    state.endpoint_health_store.record(&endpoint_health_store::EndpointHealthObservation {
+        route_id: route.route_id.to_string(),
+        origin_id: route.origin_id.clone(),
+        endpoint: route.endpoint.clone(),
+        observed_at: timestamp,
+        success: request.success,
+        latency_ms: request.latency_ms,
+    }).map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    state.endpoint_health_store.summary(
+        &route.route_id.to_string(),
+        &route.origin_id,
+        &route.endpoint,
+        timestamp,
+    ).map(Json).map_err(internal_error)
 }
 
 /// Rank locally cached routes using verified route provenance. Endpoint
@@ -1438,26 +1502,35 @@ async fn select_routes(
         )
         .map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?
         {
-            evidence.push((item, envelope.announcement));
+            let mut item = item;
+        let health = state.endpoint_health_store.summary(
+            &item.route_id,
+            &item.origin_id,
+            &item.endpoint,
+            timestamp,
+        ).map_err(internal_error)?;
+        item.candidate.availability_basis_points = health.availability_basis_points;
+        evidence.push((item, envelope.announcement, health));
         }
     }
 
     let candidates: Vec<_> = evidence
         .iter()
-        .map(|(item, _)| item.candidate.clone())
+        .map(|(item, _, _)| item.candidate.clone())
         .collect();
     let ranked = rank_providers(&candidates, &ProviderSelectionPolicy::default())
         .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
     let mut results = Vec::with_capacity(ranked.len().min(limit));
     for ranked_item in ranked.into_iter().take(limit) {
-        if let Some((item, route)) = evidence
+        if let Some((item, route, health)) = evidence
             .iter()
-            .find(|(item, _)| item.candidate.provider_id == ranked_item.provider_id)
+            .find(|(item, _, _)| item.candidate.provider_id == ranked_item.provider_id)
         {
             results.push(RouteSelectionResult {
                 route: route.clone(),
                 provenance: item.provenance.clone(),
                 score: ranked_item.score,
+                health: Some(health.clone()),
             });
         }
     }
@@ -1647,6 +1720,7 @@ fn app(state: AppState) -> Router {
         .route("/v1/admin/agents/identities", post(register_agent_identity))
         .route("/v1/routes/resolve", get(resolve_routes))
         .route("/v1/routes/select", get(select_routes))
+        .route("/v1/admin/endpoint-health/observations", post(record_endpoint_health_observation))
         .route(
             "/v1/routes/resolve/federated",
             get(resolve_routes_federated),
