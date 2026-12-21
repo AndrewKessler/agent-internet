@@ -292,19 +292,14 @@ mod tests {
 
     #[test]
     fn unknown_endpoint_availability_is_neutral_when_no_minimum_is_required() {
-        let policy = ProviderSelectionPolicy {
-            relevance_weight: 500,
-            trust_weight: 500,
-            availability_weight: 0,
-            price_weight: 0,
-            ..ProviderSelectionPolicy::default()
-        };
-        let candidate = candidate_without_endpoint_health("unknown-health", 800, 900, None);
-        let ranked = rank_providers(&[candidate], &policy).unwrap();
+        let candidate = candidate_without_endpoint_health("unknown-health", 800, 900, Some(100));
+        let ranked = rank_providers(&[candidate], &ProviderSelectionPolicy::default()).unwrap();
 
         assert_eq!(ranked.len(), 1);
         assert_eq!(ranked[0].score.availability, None);
-        assert_eq!(ranked[0].score.total, 850);
+        // Relevance, trust and price are scored; the unmeasured availability
+        // weight is removed from the denominator rather than scored as zero.
+        assert_eq!(ranked[0].score.total, 860);
     }
 
     #[test]
