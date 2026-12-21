@@ -6,6 +6,8 @@ Agent Internet is a discovery and routing layer for autonomous agents and MCP se
 
 M6.9 extends federated provider discovery from exact service-name lookup to required capabilities, structural constraints and bounded free-text relevance. The new query is evaluated by remote nodes as well as the origin node. See [M6.9 capability-based federated discovery](docs/m6.9-capability-federated-discovery.md) for scope and acceptance criteria. Implementation is in progress.
 
+M6.9 currently has the bounded local query model, local selection endpoint, and federated query propagation/remote evaluation implemented. Build and network acceptance tests are pending. See [M6.9 capability-based federated discovery](docs/m6.9-capability-federated-discovery.md).
+
 ## Previous milestone: M6.8 federated provider selection
 
 The M1 signed registry foundation has been deployed to the Contabo Ubuntu VPS at:
