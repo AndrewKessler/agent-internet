@@ -20,6 +20,7 @@ use crate::{
 };
 use ai_core::{
     agent_descriptor::SignedAgentDescriptor,
+    agent_discovery::{AgentDiscoveryQuery, score_descriptor},
     agent_descriptor_exchange::{
         AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION, AgentDescriptorExchangeAck,
         AgentDescriptorExchangeBatch, MAX_AGENT_DESCRIPTORS_PER_BATCH,
@@ -48,6 +49,73 @@ pub const MAX_ROUTE_ITEMS_PER_BATCH: usize = 10;
 pub const MAX_ROUTE_SYNC_OFFSET: usize = 10_000;
 pub const MAX_CONCURRENT_INBOUND_PEERS: usize = 8;
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 60;
+
+
+pub const AGENT_FEDERATED_SEARCH_PROTOCOL_VERSION: u16 = 1;
+pub const MAX_AGENT_FEDERATED_SEARCH_RESULTS: usize = 100;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentFederatedSearchRequest {
+    pub protocol_version: u16,
+    pub query: AgentDiscoveryQuery,
+    pub limit: usize,
+}
+
+impl AgentFederatedSearchRequest {
+    pub fn validate_bounds(&self) -> Result<(), String> {
+        if self.protocol_version != AGENT_FEDERATED_SEARCH_PROTOCOL_VERSION {
+            return Err("unsupported federated agent-search protocol version".into());
+        }
+        if !(1..=MAX_AGENT_FEDERATED_SEARCH_RESULTS).contains(&self.limit) {
+            return Err("federated agent-search limit must be between 1 and 100".into());
+        }
+        let capability = self.query.capability.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        let text = self.query.text.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        if capability.is_none() && text.is_none() {
+            return Err("agent-search query must include a capability or text query".into());
+        }
+        if capability.is_some_and(|v| v.len() > 64) {
+            return Err("agent-search capability must be 64 bytes or fewer".into());
+        }
+        if text.is_some_and(|v| v.len() > 256) {
+            return Err("agent-search text must be 256 bytes or fewer".into());
+        }
+        if text.is_some_and(|v| !v.chars().any(|c| c.is_alphanumeric())) {
+            return Err("agent-search text must contain searchable terms".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AgentFederatedSearchResponse {
+    pub protocol_version: u16,
+    pub descriptors: Vec<SignedAgentDescriptor>,
+    pub truncated: bool,
+}
+
+impl AgentFederatedSearchResponse {
+    pub fn validate_bounds(&self) -> Result<(), String> {
+        if self.protocol_version != AGENT_FEDERATED_SEARCH_PROTOCOL_VERSION {
+            return Err("unsupported federated agent-search response version".into());
+        }
+        if self.descriptors.len() > MAX_AGENT_FEDERATED_SEARCH_RESULTS {
+            return Err("federated agent-search response exceeds the result limit".into());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for signed in &self.descriptors {
+            signed.descriptor.validate()?;
+            if !ids.insert(&signed.descriptor.agent_id) {
+                return Err("federated agent-search response contains duplicate agent identities".into());
+            }
+        }
+        let encoded = serde_json::to_vec(self).map_err(|error| error.to_string())?;
+        if encoded.len() > crate::peer_transport::MAX_PEER_EXCHANGE_FRAME_BYTES {
+            return Err("federated agent-search response exceeds the frame limit".into());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", content = "offset", rename_all = "snake_case")]
@@ -473,6 +541,7 @@ pub async fn handle_inbound_route_exchange<T>(
     peer_store: Arc<PeerStore>,
     route_store: Arc<RouteStore>,
     membership_store: Arc<MembershipStore>,
+    agent_descriptor_store: Arc<AgentDescriptorStore>,
     imported_agent_descriptor_store: Arc<ImportedAgentDescriptorStore>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     local_peer_id: &str,
@@ -562,6 +631,46 @@ where
         PeerWireMessage::AgentDescriptorSyncResponse(_) => {
             Err("unexpected agent-descriptor response on inbound peer channel".into())
         }
+        PeerWireMessage::AgentFederatedSearchRequest(request) => {
+            request.validate_bounds()?;
+            let peer = peer_store
+                .get(channel.peer_id())?
+                .ok_or_else(|| "federated search peer is no longer configured".to_string())?;
+            if peer.status != PeerStatus::Approved || !peer.permissions.export_agent_descriptors {
+                return Err("authenticated peer is not approved to search exported agent descriptors".into());
+            }
+            let mut scored = Vec::new();
+            for signed in agent_descriptor_store.list_descriptors()? {
+                if signed.descriptor.expires_at.is_some_and(|expiry| expiry <= unix_now().max(0) as u64) {
+                    continue;
+                }
+                if let Some(score) = score_descriptor(&signed.descriptor, &request.query)? {
+                    scored.push((score.score, signed.descriptor.agent_id.clone(), signed));
+                }
+            }
+            scored.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+            let truncated = scored.len() > request.limit;
+            let descriptors = scored
+                .into_iter()
+                .take(request.limit)
+                .map(|(_, _, signed)| signed)
+                .collect();
+            let response = AgentFederatedSearchResponse {
+                protocol_version: AGENT_FEDERATED_SEARCH_PROTOCOL_VERSION,
+                descriptors,
+                truncated,
+            };
+            response.validate_bounds()?;
+            write_peer_frame(
+                channel.stream_mut(),
+                &PeerWireMessage::AgentFederatedSearchResponse(response),
+            )
+            .await
+        }
+        PeerWireMessage::AgentFederatedSearchResponse(_) => {
+            Err("unexpected federated agent-search response on inbound peer channel".into())
+        }
+
         PeerWireMessage::JoinVerificationChallenge(_) => {
             Err("join-verification challenge is only valid as the first peer frame".into())
         }
@@ -657,6 +766,7 @@ pub async fn run_peer_listener(
     sessions: Arc<PeerSessions>,
     client_config: Option<Arc<rustls::ClientConfig>>,
     coordinator: Arc<crate::federated_resolution::FederatedResolveCoordinator>,
+    agent_descriptor_store: Arc<AgentDescriptorStore>,
     imported_agent_descriptor_store: Arc<ImportedAgentDescriptorStore>,
 ) -> Result<(), String> {
     let listener = TcpListener::bind(bind_address)
@@ -685,6 +795,7 @@ pub async fn run_peer_listener(
         let sessions = sessions.clone();
         let client_config = client_config.clone();
         let coordinator = coordinator.clone();
+        let agent_descriptor_store = agent_descriptor_store.clone();
         let imported_agent_descriptor_store = imported_agent_descriptor_store.clone();
         tokio::spawn(async move {
             let _permit = permit;
@@ -747,6 +858,7 @@ pub async fn run_peer_listener(
                         peer_store,
                         route_store,
                         membership_store,
+                        agent_descriptor_store,
                         imported_agent_descriptor_store,
                         crypto_registry,
                         &local_peer_id,
