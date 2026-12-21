@@ -187,6 +187,21 @@ mod tests {
         }
     }
 
+    fn candidate_without_endpoint_health(
+        id: &str,
+        relevance: u32,
+        trust: u32,
+        price: Option<u64>,
+    ) -> ProviderCandidate {
+        ProviderCandidate {
+            provider_id: id.into(),
+            relevance_score: relevance,
+            trust_score: trust,
+            availability_basis_points: None,
+            price_microunits: price,
+        }
+    }
+
     #[test]
     fn ranks_using_relevance_trust_availability_and_relative_price() {
         let candidates = vec![
