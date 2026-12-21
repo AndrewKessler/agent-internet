@@ -416,6 +416,12 @@ where
         PeerWireMessage::MembershipGossipResponse(_) => {
             Err("unexpected membership-gossip response on inbound peer channel".into())
         }
+        PeerWireMessage::AgentDescriptorSyncRequest(_) => {
+            Err("agent-descriptor exchange is not enabled in this milestone".into())
+        }
+        PeerWireMessage::AgentDescriptorSyncResponse(_) => {
+            Err("unexpected agent-descriptor response on inbound peer channel".into())
+        }
         PeerWireMessage::JoinVerificationChallenge(_) => {
             Err("join-verification challenge is only valid as the first peer frame".into())
         }
@@ -474,6 +480,12 @@ pub async fn sync_with_peer(
         }
         PeerWireMessage::MembershipGossipResponse(_) => {
             return Err("received a membership-gossip response while awaiting route sync".into());
+        }
+        PeerWireMessage::AgentDescriptorSyncRequest(_) => {
+            return Err("received an agent-descriptor request while awaiting route sync".into());
+        }
+        PeerWireMessage::AgentDescriptorSyncResponse(_) => {
+            return Err("received an agent-descriptor response while awaiting route sync".into());
         }
         PeerWireMessage::JoinVerificationChallenge(_) => {
             return Err("received a join-verification challenge while awaiting route sync".into());
