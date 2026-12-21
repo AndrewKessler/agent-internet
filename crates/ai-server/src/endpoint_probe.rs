@@ -134,7 +134,8 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
     let segments = ip.segments();
     // Conservatively allow global-unicast 2000::/3 only. Exclude documentation.
     (segments[0] & 0xe000) == 0x2000
-        && !(segments[0] == 0x2001 && segments[1] == 0x0db8)
+        && !(segments[0] == 0x2001 && (segments[1] <= 0x01ff || segments[1] == 0x0db8))
+        && segments[0] != 0x2002
 }
 
 #[cfg(test)]
