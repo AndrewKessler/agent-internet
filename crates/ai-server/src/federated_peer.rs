@@ -1511,4 +1511,183 @@ mod network_tests {
             "node-c"
         );
     }
+
+    /// Exercises agent-descriptor search over real TCP, hybrid TLS and mutual peer authentication.
+    /// The matching agent exists only as a locally published descriptor on node B.
+    #[tokio::test]
+    async fn two_node_agent_federated_search_imports_remote_descriptor_with_provenance() {
+        use ai_core::agent_descriptor::{
+            AGENT_DESCRIPTOR_VERSION, AgentCapability, AgentDescriptor, AgentInterface,
+            SignedAgentDescriptor,
+        };
+
+        let directory = tempdir().unwrap();
+        let now = now_secs();
+        let registry = Arc::new(PeerCryptoRegistry::with_ed25519());
+        let signer_a =
+            Arc::new(PeerSigningKey::from_secret(&registry, "ed25519", vec![0x61; 32]).unwrap());
+        let signer_b =
+            Arc::new(PeerSigningKey::from_secret(&registry, "ed25519", vec![0x62; 32]).unwrap());
+        let agent_signer =
+            PeerSigningKey::from_secret(&registry, "ed25519", vec![0x63; 32]).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer_address = listener.local_addr().unwrap();
+
+        let mut peer_b_at_a = peer_record(
+            "node-b",
+            &signer_b,
+            format!("https://127.0.0.1:{}", peer_address.port()),
+        );
+        peer_b_at_a.permissions.import_agent_descriptors = true;
+
+        let mut peer_a_at_b = peer_record("node-a", &signer_a, "https://localhost:1".into());
+        peer_a_at_b.permissions.export_agent_descriptors = true;
+
+        let peer_store_a =
+            Arc::new(PeerStore::open(&directory.path().join("agent-a-peers.sqlite3")).unwrap());
+        let peer_store_b =
+            Arc::new(PeerStore::open(&directory.path().join("agent-b-peers.sqlite3")).unwrap());
+        peer_store_a.insert(&peer_b_at_a).unwrap();
+        peer_store_b.insert(&peer_a_at_b).unwrap();
+
+        let route_store_b =
+            Arc::new(RouteStore::open(&directory.path().join("agent-b-routes.sqlite3")).unwrap());
+        let neighbour_store_a = Arc::new(
+            NeighbourStore::open(&directory.path().join("agent-a-neighbours.sqlite3")).unwrap(),
+        );
+        let neighbour_store_b = Arc::new(
+            NeighbourStore::open(&directory.path().join("agent-b-neighbours.sqlite3")).unwrap(),
+        );
+        let membership_store_b = Arc::new(
+            MembershipStore::open(&directory.path().join("agent-b-membership.sqlite3")).unwrap(),
+        );
+        neighbour_store_a
+            .refresh(std::slice::from_ref(&peer_b_at_a), "node-a", now)
+            .unwrap();
+
+        let agent_descriptor_store_b = Arc::new(
+            crate::agent_descriptor_store::AgentDescriptorStore::open(
+                &directory.path().join("agent-b-local-descriptors.sqlite3"),
+            )
+            .unwrap(),
+        );
+        let descriptor = AgentDescriptor {
+            protocol_version: AGENT_DESCRIPTOR_VERSION,
+            agent_id: "agent:remote:market-research".into(),
+            name: "Remote Market Research Agent".into(),
+            description: Some("Researches commodity markets and pricing".into()),
+            capabilities: vec![AgentCapability {
+                name: "market-research".into(),
+                description: Some("Researches markets".into()),
+            }],
+            interfaces: vec![AgentInterface {
+                protocol: "mcp".into(),
+                endpoint: "https://agent.example.test/mcp".into(),
+            }],
+            metadata: serde_json::json!({"node":"node-b"}),
+            expires_at: Some((now + 3600) as u64),
+        };
+        let signed = SignedAgentDescriptor::sign(descriptor, &agent_signer).unwrap();
+        agent_descriptor_store_b
+            .register_identity(&crate::agent_descriptor_store::AgentIdentityBinding {
+                agent_id: signed.descriptor.agent_id.clone(),
+                signature_algorithm: signed.signature_algorithm.clone(),
+                public_key: signed.public_key.clone(),
+            })
+            .unwrap();
+        agent_descriptor_store_b
+            .put_descriptor(&signed.descriptor.agent_id, &signed)
+            .unwrap();
+
+        let imported_agent_store_a = Arc::new(
+            ImportedAgentDescriptorStore::open(
+                &directory.path().join("agent-a-imported-descriptors.sqlite3"),
+            )
+            .unwrap(),
+        );
+        let imported_agent_store_b = Arc::new(
+            ImportedAgentDescriptorStore::open(
+                &directory.path().join("agent-b-imported-descriptors.sqlite3"),
+            )
+            .unwrap(),
+        );
+
+        let (server_config, client_config) = test_tls_configs();
+        let server_peer_store = peer_store_b.clone();
+        let server_route_store = route_store_b;
+        let server_membership_store = membership_store_b;
+        let server_neighbour_store = neighbour_store_b;
+        let server_registry = registry.clone();
+        let server_signer = signer_b.clone();
+        let server_agent_store = agent_descriptor_store_b;
+        let server_imported_store = imported_agent_store_b;
+        let server_client_config = client_config.clone();
+
+        let server_task = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let tls = tls_acceptor(server_config).accept(socket).await.unwrap();
+            let channel = respond_peer_handshake(
+                tls,
+                "node-b",
+                &server_signer,
+                &server_peer_store,
+                &server_registry,
+                unix_now_secs(),
+            )
+            .await
+            .unwrap();
+            handle_inbound_route_exchange(
+                channel,
+                server_peer_store,
+                server_route_store,
+                server_membership_store,
+                server_agent_store,
+                server_imported_store,
+                server_registry,
+                "node-b",
+                server_signer,
+                server_neighbour_store,
+                Arc::new(PeerSessions::new()),
+                Some(server_client_config),
+                Arc::new(FederatedResolveCoordinator::new()),
+            )
+            .await
+            .unwrap();
+        });
+
+        let (partial, errors) = search_agent_descriptors_from_neighbours(
+            ai_core::agent_discovery::AgentDiscoveryQuery {
+                capability: Some("market-research".into()),
+                text: Some("commodity".into()),
+            },
+            20,
+            "node-a",
+            signer_a,
+            peer_store_a,
+            imported_agent_store_a.clone(),
+            neighbour_store_a,
+            Arc::new(PeerSessions::new()),
+            registry.clone(),
+            client_config,
+        )
+        .await
+        .unwrap();
+
+        server_task.await.unwrap();
+
+        assert!(!partial, "healthy single-neighbour search should be complete: {errors:?}");
+        assert!(errors.is_empty());
+        let eligible = imported_agent_store_a
+            .list_eligible(&[peer_b_at_a], &registry, now_secs())
+            .unwrap();
+        assert_eq!(eligible.len(), 1);
+        assert_eq!(
+            eligible[0].signed_descriptor.descriptor.agent_id,
+            "agent:remote:market-research"
+        );
+        assert_eq!(eligible[0].advertiser_peer_id, "node-b");
+        eligible[0].signed_descriptor.verify(&registry).unwrap();
+    }
+
 }
