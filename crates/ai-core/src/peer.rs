@@ -19,10 +19,15 @@ pub enum PeerStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct PeerPermissions {
     pub import_routes: bool,
     pub export_routes: bool,
     pub membership_gossip: bool,
+    /// Allows this peer to send signed agent descriptors to the local node.
+    pub import_agent_descriptors: bool,
+    /// Allows this peer to request signed agent descriptors from the local node.
+    pub export_agent_descriptors: bool,
 }
 
 impl Default for PeerPermissions {
@@ -31,6 +36,8 @@ impl Default for PeerPermissions {
             import_routes: true,
             export_routes: true,
             membership_gossip: false,
+            import_agent_descriptors: false,
+            export_agent_descriptors: false,
         }
     }
 }
@@ -605,6 +612,25 @@ mod tests {
         let mut tampered = bound.clone();
         tampered.proof.peer_id = "node-c".into();
         assert!(tampered.verify(&peer, &registry, &binding).is_err());
+    }
+
+    #[test]
+    fn old_peer_permission_payloads_default_agent_descriptor_permissions_to_false() {
+        let permissions: PeerPermissions = serde_json::from_value(serde_json::json!({
+            "import_routes": true,
+            "export_routes": false,
+            "membership_gossip": true
+        }))
+        .unwrap();
+        assert!(permissions.import_routes);
+        assert!(!permissions.export_routes);
+        assert!(permissions.membership_gossip);
+        assert!(!permissions.import_agent_descriptors);
+        assert!(!permissions.export_agent_descriptors);
+
+        let defaults = PeerPermissions::default();
+        assert!(!defaults.import_agent_descriptors);
+        assert!(!defaults.export_agent_descriptors);
     }
 
     #[test]
