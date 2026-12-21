@@ -3775,8 +3775,8 @@ mod tests {
             "limit": 10
         });
 
-        let no_identity = AppState::open(&directory.path().join("discovery-no-identity.sqlite3"))
-            .unwrap();
+        let no_identity =
+            AppState::open(&directory.path().join("discovery-no-identity.sqlite3")).unwrap();
         let (status, body) = send(
             app(no_identity),
             "POST",
