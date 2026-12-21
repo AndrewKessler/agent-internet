@@ -184,6 +184,30 @@ mod tests {
     }
 
     #[test]
+    fn discovery_query_matches_capabilities_without_bypassing_provenance() {
+        let key = SigningKey::from_bytes(&[37; 32]);
+        let route = signed_route("local-node", &key, 1_800_000_000);
+        let query = ai_core::route_discovery::RouteDiscoveryQuery {
+            capabilities: vec!["weather".into()],
+            ..Default::default()
+        };
+        let (evidence, matched) = candidate_from_discovery_query(
+            &route, Some("local-node"), None, &query, 1_800_000_001,
+        ).unwrap().unwrap();
+        assert_eq!(evidence.provenance, RouteProvenance::LocalOrigin);
+        assert_eq!(evidence.candidate.relevance_score, 1_000);
+        assert_eq!(matched.matched_capabilities, vec!["weather"]);
+
+        let denied = ai_core::route_discovery::RouteDiscoveryQuery {
+            capabilities: vec!["payments".into()],
+            ..Default::default()
+        };
+        assert!(candidate_from_discovery_query(
+            &route, Some("local-node"), None, &denied, 1_800_000_001,
+        ).unwrap().is_none());
+    }
+
+    #[test]
     fn local_signed_route_becomes_candidate_without_health_or_price_claims() {
         let key = SigningKey::from_bytes(&[31; 32]);
         let route = signed_route("local-node", &key, 1_800_000_000);
