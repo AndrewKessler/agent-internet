@@ -2,7 +2,7 @@
 
 Agent Internet is a discovery and routing layer for autonomous agents and MCP services.
 
-## Current milestone: M6.4 explicit endpoint-availability evidence
+## Current milestone: M6.5 provenance-aware route selection
 
 The M1 signed registry foundation has been deployed to the Contabo Ubuntu VPS at:
 
@@ -147,6 +147,10 @@ M3.1 implemented TLS 1.3 with hybrid-only X25519MLKEM768 key exchange and export
 
 Semantic search, Lineage notarisation, payments, and full BGP interoperability remain outside M3.
 
+
+## M6.5 provenance-aware route selection
+
+M6.5 connects the provider-selection model to the local signed route cache through `GET /v1/routes/select?service_name=...`. It accepts current, cryptographically verified routes whose origin is local or whose immediate advertiser matches a currently approved peer with route-import permission. The response includes the signed route, provenance classification and score breakdown. The trust signal represents authenticated route provenance and local admission, not provider reputation or service quality. Endpoint availability and price remain unknown; the endpoint provides a deterministic eligible-route shortlist rather than claiming performance or commercial ranking. See [M6 provider selection policy](docs/m6-provider-selection-policy.md).
 
 ## M6.4 explicit endpoint-availability evidence
 
