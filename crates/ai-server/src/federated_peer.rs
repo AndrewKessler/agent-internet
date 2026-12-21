@@ -37,6 +37,7 @@ const MAX_FEDERATED_NEIGHBOUR_TIMEOUT_MS: u64 = 2_000;
 pub async fn resolve_from_origin(
     service_name: String,
     max_results: usize,
+    query_neighbours: bool,
     local_peer_id: &str,
     local_signer: Arc<PeerSigningKey>,
     peer_store: Arc<PeerStore>,
@@ -67,6 +68,7 @@ pub async fn resolve_from_origin(
         BeginResult::Leader(lease) => {
             let response = resolve_origin_leader(
                 &request,
+                query_neighbours,
                 local_peer_id,
                 local_signer,
                 peer_store,
@@ -87,6 +89,7 @@ pub async fn resolve_from_origin(
 
 async fn resolve_origin_leader(
     request: &FederatedResolveRequest,
+    query_neighbours: bool,
     local_peer_id: &str,
     local_signer: Arc<PeerSigningKey>,
     peer_store: Arc<PeerStore>,
@@ -100,7 +103,7 @@ async fn resolve_origin_leader(
     let mut partial = false;
     let mut neighbour_errors = Vec::new();
 
-    if routes.is_empty() {
+    if routes.is_empty() || query_neighbours {
         let peers = peer_store.list()?;
         neighbour_store.refresh(&peers, local_peer_id, unix_now_secs())?;
         let active_ids = neighbour_store
@@ -890,6 +893,7 @@ mod network_tests {
         let response = resolve_from_origin(
             "weather.lookup".into(),
             10,
+            false,
             "node-a",
             signer_a,
             peer_store_a,
@@ -1136,6 +1140,7 @@ mod network_tests {
         let response = resolve_from_origin(
             "weather.lookup".into(),
             10,
+            false,
             "node-a",
             signer_a,
             peer_store_a,
