@@ -3,7 +3,10 @@
 use crate::{
     join_verification::{JoinVerificationChallenge, JoinVerificationProof},
     membership_store::{MembershipGossipAck, MembershipGossipRequest},
-    route_exchange::{RouteExchangeAck, RouteExchangeBatch},
+    route_exchange::{
+        AgentFederatedSearchRequest, AgentFederatedSearchResponse, RouteExchangeAck,
+        RouteExchangeBatch,
+    },
 };
 
 use ai_core::{
@@ -25,6 +28,8 @@ pub enum PeerWireMessage {
     MembershipGossipResponse(MembershipGossipAck),
     AgentDescriptorSyncRequest(AgentDescriptorExchangeBatch),
     AgentDescriptorSyncResponse(AgentDescriptorExchangeAck),
+    AgentFederatedSearchRequest(AgentFederatedSearchRequest),
+    AgentFederatedSearchResponse(AgentFederatedSearchResponse),
     JoinVerificationChallenge(JoinVerificationChallenge),
     JoinVerificationResponse(JoinVerificationProof),
 }
