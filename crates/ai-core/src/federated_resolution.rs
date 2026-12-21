@@ -202,7 +202,7 @@ impl FederatedResolveResponse {
         request: &FederatedResolveRequest,
         expected_responder_id: &str,
     ) -> Result<(), String> {
-        if self.protocol_version != FEDERATED_RESOLVE_PROTOCOL_VERSION
+        if self.protocol_version != request.protocol_version
             || self.request_id != request.request_id
         {
             return Err("federated resolve response does not match the request".into());
