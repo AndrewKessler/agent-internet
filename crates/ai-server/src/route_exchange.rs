@@ -1323,4 +1323,105 @@ pub fn unix_now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0)
+
+    fn signed_agent_descriptor(
+        registry: &PeerCryptoRegistry,
+        agent_id: &str,
+    ) -> ai_core::agent_descriptor::SignedAgentDescriptor {
+        use ai_core::agent_descriptor::{
+            AGENT_DESCRIPTOR_VERSION, AgentCapability, AgentDescriptor, AgentInterface,
+        };
+        let descriptor = AgentDescriptor {
+            protocol_version: AGENT_DESCRIPTOR_VERSION,
+            agent_id: agent_id.into(),
+            name: format!("Agent {agent_id}"),
+            description: None,
+            capabilities: vec![AgentCapability {
+                name: "market-analysis".into(),
+                description: None,
+            }],
+            interfaces: vec![AgentInterface {
+                protocol: "mcp".into(),
+                endpoint: "https://agent.example.test/mcp".into(),
+            }],
+            metadata: json!({}),
+            expires_at: Some(2_000_000_000),
+        };
+        let signer =
+            PeerSigningKey::from_secret(registry, "ed25519", vec![0x61; 32]).unwrap();
+        ai_core::agent_descriptor::SignedAgentDescriptor::sign(descriptor, &signer).unwrap()
+    }
+
+    #[test]
+    fn authenticated_descriptor_batch_is_verified_and_persisted_with_provenance() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("descriptor-sync.sqlite3");
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let advertiser_key = SigningKey::from_bytes(&[211u8; 32]);
+        let mut advertiser = peer_record(&advertiser_key, "node-a");
+        advertiser.permissions.import_agent_descriptors = true;
+        let peers = PeerStore::open(&database).unwrap();
+        peers.insert(&advertiser).unwrap();
+        let imported = ImportedAgentDescriptorStore::open(&database).unwrap();
+        let signed = signed_agent_descriptor(&registry, "agent:remote:sync");
+        let batch = AgentDescriptorExchangeBatch {
+            protocol_version: AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION,
+            descriptors: vec![signed.clone()],
+            next_cursor: None,
+        };
+
+        let ack = apply_inbound_agent_descriptor_batch(
+            "node-a",
+            &batch,
+            &peers,
+            &imported,
+            &registry,
+            1_900_000_000,
+        )
+        .unwrap();
+        assert_eq!(ack.accepted, 1);
+        assert!(ack.rejected.is_empty());
+        let records = imported
+            .list_eligible(&[advertiser], &registry, 1_900_000_001)
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].advertiser_peer_id, "node-a");
+        assert_eq!(records[0].signed_descriptor, signed);
+    }
+
+    #[test]
+    fn descriptor_export_requires_permission_and_uses_bounded_pages() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("descriptor-export.sqlite3");
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x62; 32]).unwrap();
+        let store = AgentDescriptorStore::open(&database).unwrap();
+        let signed = signed_agent_descriptor(&registry, "agent:local:export");
+        store
+            .register_identity(&crate::agent_descriptor_store::AgentIdentityBinding {
+                agent_id: signed.descriptor.agent_id.clone(),
+                signature_algorithm: signed.signature_algorithm.clone(),
+                public_key: signed.public_key.clone(),
+            })
+            .unwrap();
+        store
+            .put_descriptor(&signed.descriptor.agent_id, &signed)
+            .unwrap();
+
+        let peer_key = SigningKey::from_bytes(&[212u8; 32]);
+        let mut peer = peer_record(&peer_key, "node-b");
+        peer.permissions.export_agent_descriptors = false;
+        assert!(
+            build_agent_descriptor_export_batch(&peer, &store, 1_900_000_000, None)
+                .unwrap_err()
+                .contains("not approved")
+        );
+        peer.permissions.export_agent_descriptors = true;
+        let batch =
+            build_agent_descriptor_export_batch(&peer, &store, 1_900_000_000, None).unwrap();
+        assert_eq!(batch.descriptors, vec![signed]);
+        assert_eq!(batch.next_cursor, None);
+        assert_eq!(signer.algorithm(), "ed25519");
+    }
+
 }
