@@ -2,11 +2,11 @@
 
 Agent Internet is a discovery and routing layer for autonomous agents and MCP services.
 
-## Current milestone: M6.9 capability-based federated discovery
+## Current milestone: M6.10 end-to-end acceptance review
 
-M6.9 extends federated provider discovery from exact service-name lookup to required capabilities, structural constraints and bounded free-text relevance. The new query is evaluated by remote nodes as well as the origin node. See [M6.9 capability-based federated discovery](docs/m6.9-capability-federated-discovery.md) for scope and acceptance criteria. Implementation is in progress.
+M6.9 capability-based federated discovery is implemented and has passed the full workspace test suite and GitHub Actions. It supports required capabilities, recursive structural constraints and bounded free-text matching across local and federated route caches. Real two-node and transitive federation tests exercise remote query evaluation. See [M6.9 capability-based federated discovery](docs/m6.9-capability-federated-discovery.md).
 
-M6.9 currently has the bounded local query model, local selection endpoint, and federated query propagation/remote evaluation implemented. Build and network acceptance tests are pending. See [M6.9 capability-based federated discovery](docs/m6.9-capability-federated-discovery.md).
+M6.10 is the M6 completion gate. It reviews descriptor discovery, route lifecycle, provenance admission, provider selection, federated discovery and endpoint-health evidence as one integrated system. HTTP-level tests now cover local capability-discovery filtering and federated endpoint prerequisites. See [M6.10 end-to-end acceptance review](docs/m6.10-end-to-end-acceptance.md).
 
 ## Previous milestone: M6.8 federated provider selection
 
