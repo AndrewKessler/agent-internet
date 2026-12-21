@@ -2404,7 +2404,6 @@ async fn main() {
         let peer_store = state.peer_store.clone();
         let route_store = state.route_store.clone();
         let membership_store = state.membership_store.clone();
-        let agent_descriptor_store = state.agent_descriptor_store.clone();
         let imported_agent_descriptor_store = state.imported_agent_descriptor_store.clone();
         let neighbour_store = state.neighbour_store.clone();
         let crypto_registry = state.crypto_registry.clone();
@@ -2425,7 +2424,6 @@ async fn main() {
                 sessions,
                 client_config,
                 coordinator,
-                agent_descriptor_store,
                 imported_agent_descriptor_store,
             )
             .await
