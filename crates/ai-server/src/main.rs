@@ -3736,7 +3736,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(selected["selection"].as_array().unwrap().len(), 1);
         assert_eq!(
-            selected["selection"][0]["route"]["record"]["service_name"],
+            selected["selection"][0]["route"]["announcement"]["service_name"],
             "weather.forecast"
         );
         assert_eq!(
