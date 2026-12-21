@@ -32,6 +32,28 @@ pub enum PeerWireMessage {
     AgentFederatedSearchResponse(AgentFederatedSearchResponse),
     JoinVerificationChallenge(JoinVerificationChallenge),
     JoinVerificationResponse(JoinVerificationProof),
+    #[test]
+    fn federated_agent_search_messages_have_explicit_discriminators() {
+        let request = PeerWireMessage::AgentFederatedSearchRequest(AgentFederatedSearchRequest {
+            protocol_version: crate::route_exchange::AGENT_FEDERATED_SEARCH_PROTOCOL_VERSION,
+            query: ai_core::agent_discovery::AgentDiscoveryQuery {
+                capability: Some("market-analysis".into()),
+                text: None,
+            },
+            limit: 10,
+        });
+        let value = serde_json::to_value(request).unwrap();
+        assert_eq!(value["message_type"], "agent_federated_search_request");
+
+        let response = PeerWireMessage::AgentFederatedSearchResponse(AgentFederatedSearchResponse {
+            protocol_version: crate::route_exchange::AGENT_FEDERATED_SEARCH_PROTOCOL_VERSION,
+            descriptors: Vec::new(),
+            truncated: false,
+        });
+        let value = serde_json::to_value(response).unwrap();
+        assert_eq!(value["message_type"], "agent_federated_search_response");
+    }
+
 }
 
 #[cfg(test)]
