@@ -69,3 +69,16 @@ A route is considered only if its announcement is current and its origin and for
 The candidate's trust score represents authenticated route provenance and local admission only. It is not a provider reputation, service-quality or performance score. Exact service-name matching supplies the relevance score for this route-resolution endpoint. Endpoint availability and price remain unknown and are not inferred from neighbour liveness or route metadata. With only these current evidence dimensions, the endpoint provides a verified, deterministic eligible-route shortlist; it does not yet claim meaningful performance or commercial differentiation between otherwise eligible routes.
 
 The response includes the signed route announcement, provenance classification and score breakdown. The endpoint reads the local route cache; it does not initiate federated network queries, probe service endpoints, negotiate prices or execute transactions. Those remain separate increments.
+
+
+## M6.6 persistent endpoint-health evidence
+
+M6.6 adds a persistent SQLite observation store and connects its summaries to the existing route selector. Health is keyed by the exact tuple of route ID, origin ID and endpoint URL, so observations for an old endpoint cannot be applied after a route changes its endpoint.
+
+An operator-controlled observer submits a result to `POST /v1/admin/endpoint-health/observations`. The request identifies the service, route ID and origin ID, and reports success/failure plus latency for a successful observation. It does not submit a URL. The server resolves the active signed route from its local cache, re-verifies route signatures and current advertiser approval/import permission, and takes the endpoint from that signed route. The endpoint is therefore bound to the route identity and cannot be chosen arbitrarily by the reporting client.
+
+The endpoint requires the configured operator bearer token. The reporting observer must be a locally trusted probe process or monitoring harness; provider-supplied health claims are not accepted through the public route announcement protocol. This increment provides durable evidence ingestion and scoring integration. It does not yet run outbound network probes itself or claim that an operator-submitted result was independently verified by this server. The probe runner and its outbound-network policy remain a separate implementation step.
+
+Availability is calculated over a rolling 24-hour window. At least three observations are required, and the newest observation must be no older than five minutes. Otherwise availability remains unknown and the selector preserves M6.4's neutral treatment of missing availability. Observations are retained for seven days. Successful observations require a latency measurement; failed observations do not contribute a latency value. The summary also exposes sample count, success count, latest observation time and average successful latency.
+
+`GET /v1/routes/select` now includes the health summary and passes a measured availability value to the existing selector when one is available. Peer-neighbour liveness remains completely separate. No route announcement, descriptor or peer status is modified by health observations.
