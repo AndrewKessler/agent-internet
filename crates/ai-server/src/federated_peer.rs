@@ -979,7 +979,12 @@ mod network_tests {
                 server_peer_store,
                 server_route_store,
                 server_membership_store,
-                Arc::new(ImportedAgentDescriptorStore::open(&directory.path().join("node-b-imported-agents.sqlite3")).unwrap()),
+                Arc::new(
+                    ImportedAgentDescriptorStore::open(
+                        &directory.path().join("node-b-imported-agents.sqlite3"),
+                    )
+                    .unwrap(),
+                ),
                 server_registry,
                 "node-b",
                 server_signer,
@@ -1217,7 +1222,12 @@ mod network_tests {
                 c_peer_store,
                 c_route_store,
                 c_membership_store_task,
-                Arc::new(ImportedAgentDescriptorStore::open(&directory.path().join("three-c-imported-agents.sqlite3")).unwrap()),
+                Arc::new(
+                    ImportedAgentDescriptorStore::open(
+                        &directory.path().join("three-c-imported-agents.sqlite3"),
+                    )
+                    .unwrap(),
+                ),
                 c_registry,
                 "node-c",
                 c_signer,
@@ -1258,7 +1268,12 @@ mod network_tests {
                 b_peer_store,
                 b_route_store,
                 b_membership_store,
-                Arc::new(ImportedAgentDescriptorStore::open(&directory.path().join("three-b-imported-agents.sqlite3")).unwrap()),
+                Arc::new(
+                    ImportedAgentDescriptorStore::open(
+                        &directory.path().join("three-b-imported-agents.sqlite3"),
+                    )
+                    .unwrap(),
+                ),
                 b_registry,
                 "node-b",
                 b_signer,
