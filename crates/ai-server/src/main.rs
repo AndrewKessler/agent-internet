@@ -61,7 +61,8 @@ struct AppState {
     peer_audit_store: Arc<peer_audit_store::PeerAuditStore>,
     observability_store: Arc<network_observability::NetworkObservabilityStore>,
     agent_descriptor_store: Arc<agent_descriptor_store::AgentDescriptorStore>,
-    imported_agent_descriptor_store: Arc<imported_agent_descriptor_store::ImportedAgentDescriptorStore>,
+    imported_agent_descriptor_store:
+        Arc<imported_agent_descriptor_store::ImportedAgentDescriptorStore>,
     endpoint_health_store: Arc<endpoint_health_store::EndpointHealthStore>,
     federated_coordinator: Arc<federated_resolution::FederatedResolveCoordinator>,
     peer_client_config: Option<Arc<rustls::ClientConfig>>,
