@@ -19,11 +19,11 @@ use crate::{
     route_store::RouteStore,
 };
 use ai_core::{
-    agent_descriptor_exchange::{
-        AgentDescriptorExchangeAck, AgentDescriptorExchangeBatch,
-        AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION, MAX_AGENT_DESCRIPTORS_PER_BATCH,
-    },
     agent_descriptor::SignedAgentDescriptor,
+    agent_descriptor_exchange::{
+        AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION, AgentDescriptorExchangeAck,
+        AgentDescriptorExchangeBatch, MAX_AGENT_DESCRIPTORS_PER_BATCH,
+    },
     forwarding::SignedRouteEnvelope,
     peer::{PeerRecord, PeerStatus},
     peer_crypto::{PeerCryptoRegistry, PeerSigningKey},
@@ -257,7 +257,10 @@ pub fn build_agent_descriptor_export_batch(
     let active: Vec<SignedAgentDescriptor> = descriptors
         .into_iter()
         .filter(|signed| {
-            !signed.descriptor.expires_at.is_some_and(|expiry| expiry <= now.max(0) as u64)
+            !signed
+                .descriptor
+                .expires_at
+                .is_some_and(|expiry| expiry <= now.max(0) as u64)
         })
         .collect();
     let page: Vec<_> = active
@@ -302,10 +305,12 @@ pub fn apply_inbound_agent_descriptor_batch(
     for (index, signed) in batch.descriptors.iter().enumerate() {
         match imported_store.import_descriptor(signed, &peer, crypto_registry, now) {
             Ok(()) => ack.accepted += 1,
-            Err(reason) => ack.rejected.push(ai_core::agent_descriptor_exchange::RejectedAgentDescriptor {
-                index,
-                reason: truncate_reason(reason),
-            }),
+            Err(reason) => ack.rejected.push(
+                ai_core::agent_descriptor_exchange::RejectedAgentDescriptor {
+                    index,
+                    reason: truncate_reason(reason),
+                },
+            ),
         }
     }
     ack.validate_for_batch(batch.descriptors.len())?;
@@ -342,7 +347,9 @@ pub async fn sync_agent_descriptors_with_peer(
     let message: PeerWireMessage = read_peer_frame(channel.stream_mut()).await?;
     let ack = match message {
         PeerWireMessage::AgentDescriptorSyncResponse(ack) => ack,
-        _ => return Err("peer returned an unexpected response to agent-descriptor exchange".into()),
+        _ => {
+            return Err("peer returned an unexpected response to agent-descriptor exchange".into());
+        }
     };
     ack.validate_for_batch(batch.descriptors.len())?;
     if ack.next_cursor != batch.next_cursor {
@@ -873,7 +880,10 @@ pub async fn run_peer_sync_loop(
                         }
                     }
                     Err(error) => {
-                        eprintln!("Agent descriptor sync with {} failed: {error}", peer.peer_id);
+                        eprintln!(
+                            "Agent descriptor sync with {} failed: {error}",
+                            peer.peer_id
+                        );
                     }
                 }
             }
@@ -1335,8 +1345,7 @@ mod tests {
             metadata: json!({}),
             expires_at: Some(2_000_000_000),
         };
-        let signer =
-            PeerSigningKey::from_secret(registry, "ed25519", vec![0x61; 32]).unwrap();
+        let signer = PeerSigningKey::from_secret(registry, "ed25519", vec![0x61; 32]).unwrap();
         ai_core::agent_descriptor::SignedAgentDescriptor::sign(descriptor, &signer).unwrap()
     }
 
