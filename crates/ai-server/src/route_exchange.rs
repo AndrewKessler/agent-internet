@@ -664,11 +664,21 @@ where
                 .take(request.limit)
                 .map(|(_, _, signed)| signed)
                 .collect();
-            let response = AgentFederatedSearchResponse {
+            let mut response = AgentFederatedSearchResponse {
                 protocol_version: AGENT_FEDERATED_SEARCH_PROTOCOL_VERSION,
                 descriptors,
                 truncated,
             };
+            while serde_json::to_vec(&response)
+                .map_err(|error| error.to_string())?
+                .len()
+                > crate::peer_transport::MAX_PEER_EXCHANGE_FRAME_BYTES
+            {
+                if response.descriptors.pop().is_none() {
+                    return Err("federated agent-search response cannot fit within the peer frame limit".into());
+                }
+                response.truncated = true;
+            }
             response.validate_bounds()?;
             write_peer_frame(
                 channel.stream_mut(),
