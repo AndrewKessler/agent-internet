@@ -767,12 +767,12 @@ pub async fn run_peer_listener(
     peer_store: Arc<PeerStore>,
     route_store: Arc<RouteStore>,
     membership_store: Arc<MembershipStore>,
+    agent_descriptor_store: Arc<AgentDescriptorStore>,
     neighbour_store: Arc<crate::neighbour_store::NeighbourStore>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     sessions: Arc<PeerSessions>,
     client_config: Option<Arc<rustls::ClientConfig>>,
     coordinator: Arc<crate::federated_resolution::FederatedResolveCoordinator>,
-    agent_descriptor_store: Arc<AgentDescriptorStore>,
     imported_agent_descriptor_store: Arc<ImportedAgentDescriptorStore>,
 ) -> Result<(), String> {
     let listener = TcpListener::bind(bind_address)
