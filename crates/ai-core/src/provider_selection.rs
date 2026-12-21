@@ -11,8 +11,10 @@ pub struct ProviderCandidate {
     pub relevance_score: u32,
     /// Policy-derived trust score in the range 0..=1000.
     pub trust_score: u32,
-    /// Observed availability in basis points, 0..=10000.
-    pub availability_basis_points: u32,
+    /// Independently observed provider endpoint availability in basis points,
+    /// 0..=10000. None means endpoint availability has not been measured.
+    /// Peer-to-peer neighbour liveness is not a substitute for this value.
+    pub availability_basis_points: Option<u32>,
     /// Comparable quoted price in the caller-defined smallest currency unit.
     pub price_microunits: Option<u64>,
 }
@@ -65,7 +67,8 @@ impl ProviderSelectionPolicy {
 pub struct ProviderScoreBreakdown {
     pub relevance: u32,
     pub trust: u32,
-    pub availability: u32,
+    /// None means endpoint availability was not independently measured.
+    pub availability: Option<u32>,
     pub price: u32,
     pub total: u32,
 }
@@ -92,7 +95,7 @@ pub fn rank_providers(
         }
         if candidate.relevance_score > PROVIDER_SCORE_SCALE
             || candidate.trust_score > PROVIDER_SCORE_SCALE
-            || candidate.availability_basis_points > 10_000
+            || candidate.availability_basis_points.is_some_and(|value| value > 10_000)
         {
             return Err("provider evidence score is outside its supported range".into());
         }
@@ -103,7 +106,10 @@ pub fn rank_providers(
     let eligible: Vec<&ProviderCandidate> = candidates.iter()
         .filter(|candidate| {
             candidate.trust_score >= policy.minimum_trust_score
-                && candidate.availability_basis_points >= policy.minimum_availability_basis_points
+                && (policy.minimum_availability_basis_points == 0
+                    || candidate.availability_basis_points.is_some_and(|value| {
+                        value >= policy.minimum_availability_basis_points
+                    }))
                 && (!policy.require_price || candidate.price_microunits.is_some())
         })
         .collect();
@@ -113,7 +119,7 @@ pub fn rank_providers(
 
     let mut ranked = Vec::new();
     for candidate in eligible {
-        let availability = candidate.availability_basis_points / 10;
+        let availability = candidate.availability_basis_points.map(|value| value / 10);
         let price = match (candidate.price_microunits, cheapest) {
             (Some(0), _) => PROVIDER_SCORE_SCALE,
             (Some(_), Some(0)) => 0,
@@ -127,12 +133,16 @@ pub fn rank_providers(
         // Missing optional price evidence is neutral, not a zero-price score.
         // Remove its weight from the denominator so free/unpriced discovery
         // remains useful without pretending that an unknown price is cheap.
-        let mut weighted = u128::from(candidate.relevance_score) * u128::from(policy.relevance_weight)
-            + u128::from(candidate.trust_score) * u128::from(policy.trust_weight)
-            + u128::from(availability) * u128::from(policy.availability_weight);
-        let mut active_weight = u32::from(policy.relevance_weight)
-            + u32::from(policy.trust_weight)
-            + u32::from(policy.availability_weight);
+        let mut weighted = u128::from(candidate.relevance_score)
+            * u128::from(policy.relevance_weight)
+            + u128::from(candidate.trust_score) * u128::from(policy.trust_weight);
+        let mut active_weight =
+            u32::from(policy.relevance_weight) + u32::from(policy.trust_weight);
+        if let Some(availability_score) = availability {
+            weighted +=
+                u128::from(availability_score) * u128::from(policy.availability_weight);
+            active_weight += u32::from(policy.availability_weight);
+        }
         if candidate.price_microunits.is_some() {
             weighted += u128::from(price) * u128::from(policy.price_weight);
             active_weight += u32::from(policy.price_weight);
@@ -172,7 +182,7 @@ mod tests {
             provider_id: id.into(),
             relevance_score: relevance,
             trust_score: trust,
-            availability_basis_points: availability,
+            availability_basis_points: Some(availability),
             price_microunits: price,
         }
     }
@@ -262,6 +272,41 @@ mod tests {
         assert_eq!(priced.score.total, 935);
         assert_eq!(unpriced.score.price, 0);
         assert_eq!(unpriced.price_microunits, None);
+    }
+
+
+    #[test]
+    fn unknown_endpoint_availability_is_neutral_when_no_minimum_is_required() {
+        let policy = ProviderSelectionPolicy {
+            relevance_weight: 500,
+            trust_weight: 500,
+            availability_weight: 0,
+            price_weight: 0,
+            ..ProviderSelectionPolicy::default()
+        };
+        let candidate = candidate_without_endpoint_health("unknown-health", 800, 900, None);
+        let ranked = rank_providers(&[candidate], &policy).unwrap();
+
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].score.availability, None);
+        assert_eq!(ranked[0].score.total, 850);
+    }
+
+    #[test]
+    fn positive_availability_minimum_excludes_unmeasured_endpoints() {
+        let policy = ProviderSelectionPolicy {
+            minimum_availability_basis_points: 9_000,
+            ..ProviderSelectionPolicy::default()
+        };
+        let candidates = [
+            candidate_without_endpoint_health("unknown-health", 900, 900, None),
+            candidate("measured-healthy", 900, 900, 9_500, None),
+        ];
+        let ranked = rank_providers(&candidates, &policy).unwrap();
+
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].provider_id, "measured-healthy");
+        assert_eq!(ranked[0].score.availability, Some(950));
     }
 
     #[test]
