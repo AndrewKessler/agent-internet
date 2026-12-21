@@ -1471,10 +1471,17 @@ async fn record_endpoint_health_observation(
 /// route-bound endpoint-health observations. Price remains unknown until a
 /// comparable quote evidence adapter is implemented.
 
+#[derive(Debug, Deserialize)]
+struct EndpointProbeRequest {
+    service_name: String,
+    route_id: String,
+    origin_id: String,
+}
+
 async fn probe_route_endpoint(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(request): Json<EndpointHealthObservationRequest>,
+    Json(request): Json<EndpointProbeRequest>,
 ) -> Result<Json<endpoint_health_store::EndpointHealthSummary>, (StatusCode, Json<ErrorResponse>)> {
     authorize_operator(&state, &headers)?;
     if request.service_name.trim().is_empty() || request.service_name.len() > 253 {
