@@ -1,6 +1,8 @@
 //! Authenticated route exchange over hybrid TLS peer channels.
 
 use crate::{
+    agent_descriptor_store::AgentDescriptorStore,
+    imported_agent_descriptor_store::ImportedAgentDescriptorStore,
     membership_store::{
         MAX_MEMBERSHIP_CANDIDATES_PER_BATCH, MEMBERSHIP_GOSSIP_PROTOCOL_VERSION,
         MembershipCandidateAdvertisement, MembershipGossipAck, MembershipGossipRequest,
@@ -17,6 +19,11 @@ use crate::{
     route_store::RouteStore,
 };
 use ai_core::{
+    agent_descriptor_exchange::{
+        AgentDescriptorExchangeAck, AgentDescriptorExchangeBatch,
+        AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION, MAX_AGENT_DESCRIPTORS_PER_BATCH,
+    },
+    agent_descriptor::SignedAgentDescriptor,
     forwarding::SignedRouteEnvelope,
     peer::{PeerRecord, PeerStatus},
     peer_crypto::{PeerCryptoRegistry, PeerSigningKey},
@@ -231,6 +238,119 @@ fn truncate_reason(reason: String) -> String {
     reason.chars().take(256).collect()
 }
 
+/// Build a deterministic, bounded page of locally published descriptors for an
+/// approved peer. Imported descriptors are deliberately not re-exported here.
+pub fn build_agent_descriptor_export_batch(
+    peer: &PeerRecord,
+    descriptor_store: &AgentDescriptorStore,
+    now: i64,
+    cursor: Option<usize>,
+) -> Result<AgentDescriptorExchangeBatch, String> {
+    if peer.status != PeerStatus::Approved || !peer.permissions.export_agent_descriptors {
+        return Err("peer is not approved to receive exported agent descriptors".into());
+    }
+    let offset = cursor.unwrap_or(0);
+    if offset > ai_core::agent_descriptor_exchange::MAX_AGENT_DESCRIPTOR_SYNC_OFFSET {
+        return Err("agent-descriptor cursor exceeds the configured bound".into());
+    }
+    let descriptors = descriptor_store.list_descriptors()?;
+    let active: Vec<SignedAgentDescriptor> = descriptors
+        .into_iter()
+        .filter(|signed| {
+            !signed.descriptor.expires_at.is_some_and(|expiry| expiry <= now.max(0) as u64)
+        })
+        .collect();
+    let page: Vec<_> = active
+        .iter()
+        .skip(offset)
+        .take(MAX_AGENT_DESCRIPTORS_PER_BATCH)
+        .cloned()
+        .collect();
+    let next_cursor = (offset + page.len() < active.len()).then_some(offset + page.len());
+    let batch = AgentDescriptorExchangeBatch {
+        protocol_version: AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION,
+        descriptors: page,
+        next_cursor,
+    };
+    batch.validate_bounds()?;
+    Ok(batch)
+}
+
+/// Verify and persist each descriptor against the currently configured
+/// authenticated advertiser. Invalid entries are rejected independently.
+pub fn apply_inbound_agent_descriptor_batch(
+    authenticated_peer_id: &str,
+    batch: &AgentDescriptorExchangeBatch,
+    peer_store: &PeerStore,
+    imported_store: &ImportedAgentDescriptorStore,
+    crypto_registry: &PeerCryptoRegistry,
+    now: i64,
+) -> Result<AgentDescriptorExchangeAck, String> {
+    batch.validate_bounds()?;
+    let peer = peer_store
+        .get(authenticated_peer_id)?
+        .ok_or_else(|| "authenticated descriptor advertiser is no longer configured".to_string())?;
+    if peer.status != PeerStatus::Approved || !peer.permissions.import_agent_descriptors {
+        return Err("authenticated peer is not approved to import agent descriptors".into());
+    }
+    let mut ack = AgentDescriptorExchangeAck {
+        protocol_version: AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION,
+        next_cursor: batch.next_cursor,
+        accepted: 0,
+        rejected: Vec::new(),
+    };
+    for (index, signed) in batch.descriptors.iter().enumerate() {
+        match imported_store.import_descriptor(signed, &peer, crypto_registry, now) {
+            Ok(()) => ack.accepted += 1,
+            Err(reason) => ack.rejected.push(ai_core::agent_descriptor_exchange::RejectedAgentDescriptor {
+                index,
+                reason: truncate_reason(reason),
+            }),
+        }
+    }
+    ack.validate_for_batch(batch.descriptors.len())?;
+    Ok(ack)
+}
+
+pub async fn sync_agent_descriptors_with_peer(
+    peer: &PeerRecord,
+    local_peer_id: &str,
+    local_signer: &PeerSigningKey,
+    sessions: &PeerSessions,
+    descriptor_store: &AgentDescriptorStore,
+    crypto_registry: &PeerCryptoRegistry,
+    client_config: Arc<rustls::ClientConfig>,
+    now: i64,
+    cursor: Option<usize>,
+) -> Result<AgentDescriptorExchangeAck, String> {
+    let batch = build_agent_descriptor_export_batch(peer, descriptor_store, now, cursor)?;
+    let mut channel = connect_and_authenticate_peer(
+        peer,
+        local_peer_id,
+        local_signer,
+        sessions,
+        crypto_registry,
+        client_config,
+        now,
+    )
+    .await?;
+    write_peer_frame(
+        channel.stream_mut(),
+        &PeerWireMessage::AgentDescriptorSyncRequest(batch.clone()),
+    )
+    .await?;
+    let message: PeerWireMessage = read_peer_frame(channel.stream_mut()).await?;
+    let ack = match message {
+        PeerWireMessage::AgentDescriptorSyncResponse(ack) => ack,
+        _ => return Err("peer returned an unexpected response to agent-descriptor exchange".into()),
+    };
+    ack.validate_for_batch(batch.descriptors.len())?;
+    if ack.next_cursor != batch.next_cursor {
+        return Err("agent-descriptor acknowledgement cursor does not match the request".into());
+    }
+    Ok(ack)
+}
+
 /// Apply candidate hints from an authenticated neighbour. Candidates are
 /// retained separately from trusted peer configuration and require operator
 /// review before they can become neighbours.
@@ -346,6 +466,8 @@ pub async fn handle_inbound_route_exchange<T>(
     peer_store: Arc<PeerStore>,
     route_store: Arc<RouteStore>,
     membership_store: Arc<MembershipStore>,
+    agent_descriptor_store: Arc<AgentDescriptorStore>,
+    imported_agent_descriptor_store: Arc<ImportedAgentDescriptorStore>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     local_peer_id: &str,
     local_signer: Arc<PeerSigningKey>,
@@ -416,8 +538,20 @@ where
         PeerWireMessage::MembershipGossipResponse(_) => {
             Err("unexpected membership-gossip response on inbound peer channel".into())
         }
-        PeerWireMessage::AgentDescriptorSyncRequest(_) => {
-            Err("agent-descriptor exchange is not enabled in this milestone".into())
+        PeerWireMessage::AgentDescriptorSyncRequest(batch) => {
+            let ack = apply_inbound_agent_descriptor_batch(
+                channel.peer_id(),
+                &batch,
+                &peer_store,
+                &imported_agent_descriptor_store,
+                &crypto_registry,
+                unix_now(),
+            )?;
+            write_peer_frame(
+                channel.stream_mut(),
+                &PeerWireMessage::AgentDescriptorSyncResponse(ack),
+            )
+            .await
         }
         PeerWireMessage::AgentDescriptorSyncResponse(_) => {
             Err("unexpected agent-descriptor response on inbound peer channel".into())
@@ -517,6 +651,8 @@ pub async fn run_peer_listener(
     sessions: Arc<PeerSessions>,
     client_config: Option<Arc<rustls::ClientConfig>>,
     coordinator: Arc<crate::federated_resolution::FederatedResolveCoordinator>,
+    agent_descriptor_store: Arc<AgentDescriptorStore>,
+    imported_agent_descriptor_store: Arc<ImportedAgentDescriptorStore>,
 ) -> Result<(), String> {
     let listener = TcpListener::bind(bind_address)
         .await
@@ -544,6 +680,8 @@ pub async fn run_peer_listener(
         let sessions = sessions.clone();
         let client_config = client_config.clone();
         let coordinator = coordinator.clone();
+        let agent_descriptor_store = agent_descriptor_store.clone();
+        let imported_agent_descriptor_store = imported_agent_descriptor_store.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let result = async {
@@ -605,6 +743,8 @@ pub async fn run_peer_listener(
                         peer_store,
                         route_store,
                         membership_store,
+                        agent_descriptor_store,
+                        imported_agent_descriptor_store,
                         crypto_registry,
                         &local_peer_id,
                         local_signer,
@@ -630,6 +770,7 @@ pub async fn run_peer_sync_loop(
     sessions: Arc<PeerSessions>,
     peer_store: Arc<PeerStore>,
     route_store: Arc<RouteStore>,
+    agent_descriptor_store: Arc<AgentDescriptorStore>,
     neighbour_store: Arc<crate::neighbour_store::NeighbourStore>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     client_config: Arc<rustls::ClientConfig>,
@@ -637,6 +778,8 @@ pub async fn run_peer_sync_loop(
 ) {
     let mut ticker = interval(Duration::from_secs(sync_interval_secs.max(5)));
     let mut cursors: std::collections::HashMap<String, Option<RouteExchangeCursor>> =
+        std::collections::HashMap::new();
+    let mut descriptor_cursors: std::collections::HashMap<String, Option<usize>> =
         std::collections::HashMap::new();
     loop {
         ticker.tick().await;
@@ -657,7 +800,9 @@ pub async fn run_peer_sync_loop(
         for peer in peers.into_iter().filter(|peer| {
             active_ids.contains(&peer.peer_id)
                 && peer.status == PeerStatus::Approved
-                && (peer.permissions.export_routes || peer.permissions.membership_gossip)
+                && (peer.permissions.export_routes
+                    || peer.permissions.membership_gossip
+                    || peer.permissions.export_agent_descriptors)
         }) {
             if peer.permissions.export_routes {
                 let cursor = cursors.get(&peer.peer_id).cloned().unwrap_or(None);
@@ -702,6 +847,37 @@ pub async fn run_peer_sync_loop(
                             eprintln!("Could not update neighbour failure state: {store_error}");
                         }
                         eprintln!("Route sync with {} failed: {error}", peer.peer_id);
+                    }
+                }
+            }
+            if peer.permissions.export_agent_descriptors {
+                let cursor = descriptor_cursors.get(&peer.peer_id).copied().flatten();
+                match sync_agent_descriptors_with_peer(
+                    &peer,
+                    &local_peer_id,
+                    &local_signer,
+                    &sessions,
+                    &agent_descriptor_store,
+                    &crypto_registry,
+                    client_config.clone(),
+                    unix_now(),
+                    cursor,
+                )
+                .await
+                {
+                    Ok(ack) => {
+                        descriptor_cursors.insert(peer.peer_id.clone(), ack.next_cursor);
+                        if !ack.rejected.is_empty() {
+                            eprintln!(
+                                "Agent descriptor sync with {} accepted {} and rejected {} descriptors",
+                                peer.peer_id,
+                                ack.accepted,
+                                ack.rejected.len()
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("Agent descriptor sync with {} failed: {error}", peer.peer_id);
                     }
                 }
             }
