@@ -72,14 +72,25 @@ impl EndpointHealthStore {
             (_, Some(_)) => return Err("latency_ms must be between 0 and 120000".into()),
         }
 
-        let db = self.db.lock().map_err(|_| "endpoint health database lock poisoned")?;
-        let previous: Option<i64> = db.query_row(
-            "SELECT MAX(observed_at) FROM endpoint_health_observations
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "endpoint health database lock poisoned")?;
+        let previous: Option<i64> = db
+            .query_row(
+                "SELECT MAX(observed_at) FROM endpoint_health_observations
              WHERE route_id = ?1 AND origin_id = ?2 AND endpoint = ?3",
-            params![observation.route_id, observation.origin_id, observation.endpoint],
-            |row| row.get(0),
-        ).map_err(|error| error.to_string())?;
-        if previous.is_some_and(|last| observation.observed_at.saturating_sub(last) < MIN_OBSERVATION_INTERVAL_SECS) {
+                params![
+                    observation.route_id,
+                    observation.origin_id,
+                    observation.endpoint
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if previous.is_some_and(|last| {
+            observation.observed_at.saturating_sub(last) < MIN_OBSERVATION_INTERVAL_SECS
+        }) {
             return Err("endpoint observations must be at least 10 seconds apart".into());
         }
         db.execute(
@@ -98,7 +109,9 @@ impl EndpointHealthStore {
         .map_err(|error| error.to_string())?;
         db.execute(
             "DELETE FROM endpoint_health_observations WHERE observed_at < ?1",
-            [observation.observed_at.saturating_sub(OBSERVATION_RETENTION_SECS)],
+            [observation
+                .observed_at
+                .saturating_sub(OBSERVATION_RETENTION_SECS)],
         )
         .map_err(|error| error.to_string())?;
         Ok(())
@@ -111,10 +124,19 @@ impl EndpointHealthStore {
         endpoint: &str,
         now: i64,
     ) -> Result<EndpointHealthSummary, String> {
-        let db = self.db.lock().map_err(|_| "endpoint health database lock poisoned")?;
-        let (sample_count, success_count, last_observed_at, latency_total, latency_count):
-            (i64, i64, Option<i64>, Option<i64>, i64) = db.query_row(
-            "SELECT COUNT(*),
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "endpoint health database lock poisoned")?;
+        let (sample_count, success_count, last_observed_at, latency_total, latency_count): (
+            i64,
+            i64,
+            Option<i64>,
+            Option<i64>,
+            i64,
+        ) = db
+            .query_row(
+                "SELECT COUNT(*),
                     COALESCE(SUM(success), 0),
                     MAX(observed_at),
                     SUM(CASE WHEN success = 1 THEN latency_ms ELSE NULL END),
@@ -122,35 +144,38 @@ impl EndpointHealthStore {
              FROM endpoint_health_observations
              WHERE route_id = ?1 AND origin_id = ?2 AND endpoint = ?3
                AND observed_at >= ?4 AND observed_at <= ?5",
-            params![
-                route_id,
-                origin_id,
-                endpoint,
-                now.saturating_sub(OBSERVATION_WINDOW_SECS),
-                now
-            ],
-            |row| Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?
-            )),
-        ).map_err(|error| error.to_string())?;
+                params![
+                    route_id,
+                    origin_id,
+                    endpoint,
+                    now.saturating_sub(OBSERVATION_WINDOW_SECS),
+                    now
+                ],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .map_err(|error| error.to_string())?;
 
         let sample_count = u32::try_from(sample_count).unwrap_or(u32::MAX);
         let success_count = u32::try_from(success_count).unwrap_or(u32::MAX);
         let fresh = last_observed_at.is_some_and(|timestamp| {
             timestamp <= now && now.saturating_sub(timestamp) <= OBSERVATION_FRESHNESS_SECS
         });
-        let availability_basis_points = if fresh && sample_count >= MIN_OBSERVATIONS_FOR_AVAILABILITY {
-            Some(((u64::from(success_count) * 10_000) / u64::from(sample_count)) as u32)
-        } else {
-            None
-        };
+        let availability_basis_points =
+            if fresh && sample_count >= MIN_OBSERVATIONS_FOR_AVAILABILITY {
+                Some(((u64::from(success_count) * 10_000) / u64::from(sample_count)) as u32)
+            } else {
+                None
+            };
         let average_success_latency_ms = if latency_count > 0 {
-            latency_total
-                .map(|total| (total / latency_count) as u32)
+            latency_total.map(|total| (total / latency_count) as u32)
         } else {
             None
         };
@@ -190,23 +215,29 @@ mod tests {
         let store = EndpointHealthStore::open(&directory.path().join("health.sqlite3")).unwrap();
         store.record(&observation(100, true, Some(50))).unwrap();
         store.record(&observation(110, false, None)).unwrap();
-        let insufficient = store.summary("route-1", "node-a", "https://service.example.test/mcp", 125).unwrap();
+        let insufficient = store
+            .summary("route-1", "node-a", "https://service.example.test/mcp", 125)
+            .unwrap();
         assert_eq!(insufficient.sample_count, 2);
         assert_eq!(insufficient.availability_basis_points, None);
 
         store.record(&observation(120, true, Some(70))).unwrap();
-        let measured = store.summary("route-1", "node-a", "https://service.example.test/mcp", 120).unwrap();
+        let measured = store
+            .summary("route-1", "node-a", "https://service.example.test/mcp", 120)
+            .unwrap();
         assert_eq!(measured.sample_count, 3);
         assert_eq!(measured.success_count, 2);
         assert_eq!(measured.availability_basis_points, Some(6_666));
         assert_eq!(measured.average_success_latency_ms, Some(60));
 
-        let stale = store.summary(
-            "route-1",
-            "node-a",
-            "https://service.example.test/mcp",
-            125 + OBSERVATION_FRESHNESS_SECS + 1,
-        ).unwrap();
+        let stale = store
+            .summary(
+                "route-1",
+                "node-a",
+                "https://service.example.test/mcp",
+                125 + OBSERVATION_FRESHNESS_SECS + 1,
+            )
+            .unwrap();
         assert_eq!(stale.availability_basis_points, None);
     }
 
@@ -217,9 +248,9 @@ mod tests {
         for at in [10, 20, 30] {
             store.record(&observation(at, true, Some(10))).unwrap();
         }
-        let changed_endpoint = store.summary(
-            "route-1", "node-a", "https://other.example.test/mcp", 30
-        ).unwrap();
+        let changed_endpoint = store
+            .summary("route-1", "node-a", "https://other.example.test/mcp", 30)
+            .unwrap();
         assert_eq!(changed_endpoint.sample_count, 0);
         assert_eq!(changed_endpoint.availability_basis_points, None);
     }
@@ -227,7 +258,8 @@ mod tests {
     #[test]
     fn rejects_invalid_latency_and_missing_success_latency() {
         let directory = tempdir().unwrap();
-        let store = EndpointHealthStore::open(&directory.path().join("validation.sqlite3")).unwrap();
+        let store =
+            EndpointHealthStore::open(&directory.path().join("validation.sqlite3")).unwrap();
         assert!(store.record(&observation(1, true, None)).is_err());
         assert!(store.record(&observation(2, false, Some(10))).is_err());
         assert!(store.record(&observation(3, true, Some(120_001))).is_err());
@@ -253,9 +285,9 @@ mod tests {
             }
         }
         let reopened = EndpointHealthStore::open(&path).unwrap();
-        let summary = reopened.summary(
-            "route-1", "node-a", "https://service.example.test/mcp", 30
-        ).unwrap();
+        let summary = reopened
+            .summary("route-1", "node-a", "https://service.example.test/mcp", 30)
+            .unwrap();
         assert_eq!(summary.availability_basis_points, Some(10_000));
         assert_eq!(summary.sample_count, 3);
     }

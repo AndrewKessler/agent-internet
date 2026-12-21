@@ -35,7 +35,10 @@ impl AgentDescriptorStore {
     }
 
     pub fn register_identity(&self, binding: &AgentIdentityBinding) -> Result<(), String> {
-        let db = self.db.lock().map_err(|_| "agent descriptor database lock poisoned".to_string())?;
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "agent descriptor database lock poisoned".to_string())?;
         let existing: Option<(String, String)> = db.query_row(
             "SELECT signature_algorithm, public_key FROM agent_identity_bindings WHERE agent_id = ?1",
             [&binding.agent_id],
@@ -55,7 +58,10 @@ impl AgentDescriptorStore {
     }
 
     pub fn identity(&self, agent_id: &str) -> Result<Option<AgentIdentityBinding>, String> {
-        let db = self.db.lock().map_err(|_| "agent descriptor database lock poisoned".to_string())?;
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "agent descriptor database lock poisoned".to_string())?;
         db.query_row(
             "SELECT agent_id, signature_algorithm, public_key FROM agent_identity_bindings WHERE agent_id = ?1",
             [agent_id],
@@ -67,12 +73,19 @@ impl AgentDescriptorStore {
         ).optional().map_err(|error| error.to_string())
     }
 
-    pub fn put_descriptor(&self, agent_id: &str, signed: &SignedAgentDescriptor) -> Result<(), String> {
+    pub fn put_descriptor(
+        &self,
+        agent_id: &str,
+        signed: &SignedAgentDescriptor,
+    ) -> Result<(), String> {
         if signed.descriptor.agent_id != agent_id {
             return Err("descriptor agent_id does not match identity binding".into());
         }
         let payload = serde_json::to_string(signed).map_err(|error| error.to_string())?;
-        let db = self.db.lock().map_err(|_| "agent descriptor database lock poisoned".to_string())?;
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "agent descriptor database lock poisoned".to_string())?;
         db.execute(
             "INSERT INTO agent_descriptors (agent_id, payload, updated_at) VALUES (?1, ?2, unixepoch())
              ON CONFLICT(agent_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at",
@@ -82,25 +95,39 @@ impl AgentDescriptorStore {
     }
 
     pub fn descriptor(&self, agent_id: &str) -> Result<Option<SignedAgentDescriptor>, String> {
-        let db = self.db.lock().map_err(|_| "agent descriptor database lock poisoned".to_string())?;
-        let payload: Option<String> = db.query_row(
-            "SELECT payload FROM agent_descriptors WHERE agent_id = ?1",
-            [agent_id],
-            |row| row.get(0),
-        ).optional().map_err(|error| error.to_string())?;
-        payload.map(|raw| serde_json::from_str(&raw).map_err(|error| error.to_string())).transpose()
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "agent descriptor database lock poisoned".to_string())?;
+        let payload: Option<String> = db
+            .query_row(
+                "SELECT payload FROM agent_descriptors WHERE agent_id = ?1",
+                [agent_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        payload
+            .map(|raw| serde_json::from_str(&raw).map_err(|error| error.to_string()))
+            .transpose()
     }
 
     pub fn list_descriptors(&self) -> Result<Vec<SignedAgentDescriptor>, String> {
-        let db = self.db.lock().map_err(|_| "agent descriptor database lock poisoned".to_string())?;
-        let mut statement = db.prepare("SELECT payload FROM agent_descriptors ORDER BY agent_id")
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "agent descriptor database lock poisoned".to_string())?;
+        let mut statement = db
+            .prepare("SELECT payload FROM agent_descriptors ORDER BY agent_id")
             .map_err(|error| error.to_string())?;
-        let rows = statement.query_map([], |row| row.get::<_, String>(0))
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
             .map_err(|error| error.to_string())?;
         rows.map(|row| {
             let raw = row.map_err(|error| error.to_string())?;
             serde_json::from_str(&raw).map_err(|error| error.to_string())
-        }).collect()
+        })
+        .collect()
     }
 }
 
@@ -123,7 +150,12 @@ mod tests {
             store.register_identity(&binding).unwrap();
             let mut replacement = binding.clone();
             replacement.public_key = "22".repeat(32);
-            assert!(store.register_identity(&replacement).unwrap_err().contains("cannot be changed"));
+            assert!(
+                store
+                    .register_identity(&replacement)
+                    .unwrap_err()
+                    .contains("cannot be changed")
+            );
         }
         let reopened = AgentDescriptorStore::open(&path).unwrap();
         assert_eq!(reopened.identity("agent:example:1").unwrap(), Some(binding));

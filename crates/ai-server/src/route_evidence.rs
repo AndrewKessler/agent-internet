@@ -54,13 +54,11 @@ pub fn candidate_from_route(
         return Ok(None);
     }
 
-    let (advertiser_id, advertiser_algorithm, advertiser_key) =
-        envelope.immediate_advertiser();
+    let (advertiser_id, advertiser_algorithm, advertiser_key) = envelope.immediate_advertiser();
 
     let provenance = if envelope.hops.is_empty()
-        && local_node_id.is_some_and(|local_id| {
-            route.origin_id == local_id && advertiser_id == local_id
-        })
+        && local_node_id
+            .is_some_and(|local_id| route.origin_id == local_id && advertiser_id == local_id)
     {
         RouteProvenance::LocalOrigin
     } else {
@@ -108,16 +106,20 @@ pub fn candidate_from_discovery_query(
     advertiser_peer: Option<&PeerRecord>,
     query: &ai_core::route_discovery::RouteDiscoveryQuery,
     now: i64,
-) -> Result<Option<(RouteProviderEvidence, ai_core::route_discovery::RouteDiscoveryMatch)>, String> {
+) -> Result<
+    Option<(
+        RouteProviderEvidence,
+        ai_core::route_discovery::RouteDiscoveryMatch,
+    )>,
+    String,
+> {
     query.validate()?;
     envelope.announcement.validate_at(now)?;
     envelope.verify()?;
     let route = &envelope.announcement.announcement;
-    let Some(route_match) = query.match_route(
-        &route.service_name,
-        &route.capabilities,
-        &route.constraints,
-    ) else {
+    let Some(route_match) =
+        query.match_route(&route.service_name, &route.capabilities, &route.constraints)
+    else {
         return Ok(None);
     };
     let Some(mut evidence) = candidate_from_route(
@@ -126,7 +128,8 @@ pub fn candidate_from_discovery_query(
         advertiser_peer,
         &route.service_name,
         now,
-    )? else {
+    )?
+    else {
         return Ok(None);
     };
     evidence.candidate.relevance_score = route_match.relevance_score;
@@ -159,10 +162,8 @@ mod tests {
             issued_at: now,
             expires_at: now + 600,
         };
-        SignedRouteEnvelope::from_origin(
-            SignedRouteAnnouncement::sign(announcement, key).unwrap(),
-        )
-        .unwrap()
+        SignedRouteEnvelope::from_origin(SignedRouteAnnouncement::sign(announcement, key).unwrap())
+            .unwrap()
     }
 
     fn peer(peer_id: &str, key: &SigningKey, status: PeerStatus) -> PeerRecord {
@@ -191,9 +192,10 @@ mod tests {
             capabilities: vec!["weather".into()],
             ..Default::default()
         };
-        let (evidence, matched) = candidate_from_discovery_query(
-            &route, Some("local-node"), None, &query, 1_800_000_001,
-        ).unwrap().unwrap();
+        let (evidence, matched) =
+            candidate_from_discovery_query(&route, Some("local-node"), None, &query, 1_800_000_001)
+                .unwrap()
+                .unwrap();
         assert_eq!(evidence.provenance, RouteProvenance::LocalOrigin);
         assert_eq!(evidence.candidate.relevance_score, 1_000);
         assert_eq!(matched.matched_capabilities, vec!["weather"]);
@@ -202,9 +204,17 @@ mod tests {
             capabilities: vec!["payments".into()],
             ..Default::default()
         };
-        assert!(candidate_from_discovery_query(
-            &route, Some("local-node"), None, &denied, 1_800_000_001,
-        ).unwrap().is_none());
+        assert!(
+            candidate_from_discovery_query(
+                &route,
+                Some("local-node"),
+                None,
+                &denied,
+                1_800_000_001,
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 
     #[test]
@@ -259,14 +269,28 @@ mod tests {
         let suspended = peer("remote-node", &key, PeerStatus::Suspended);
         let mismatched = peer("remote-node", &other_key, PeerStatus::Approved);
 
-        assert!(candidate_from_route(
-            &route, Some("local-node"), Some(&suspended),
-            "weather.lookup", 1_800_000_001
-        ).unwrap().is_none());
-        assert!(candidate_from_route(
-            &route, Some("local-node"), Some(&mismatched),
-            "weather.lookup", 1_800_000_001
-        ).unwrap().is_none());
+        assert!(
+            candidate_from_route(
+                &route,
+                Some("local-node"),
+                Some(&suspended),
+                "weather.lookup",
+                1_800_000_001
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            candidate_from_route(
+                &route,
+                Some("local-node"),
+                Some(&mismatched),
+                "weather.lookup",
+                1_800_000_001
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 
     #[test]
@@ -293,13 +317,26 @@ mod tests {
     fn wrong_service_and_expired_route_are_not_candidates() {
         let key = SigningKey::from_bytes(&[35; 32]);
         let route = signed_route("local-node", &key, 1_800_000_000);
-        assert!(candidate_from_route(
-            &route, Some("local-node"), None,
-            "other.service", 1_800_000_001
-        ).unwrap().is_none());
-        assert!(candidate_from_route(
-            &route, Some("local-node"), None,
-            "weather.lookup", 1_800_000_601
-        ).is_err());
+        assert!(
+            candidate_from_route(
+                &route,
+                Some("local-node"),
+                None,
+                "other.service",
+                1_800_000_001
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            candidate_from_route(
+                &route,
+                Some("local-node"),
+                None,
+                "weather.lookup",
+                1_800_000_601
+            )
+            .is_err()
+        );
     }
 }

@@ -25,8 +25,16 @@ pub fn score_descriptor(
     descriptor: &AgentDescriptor,
     query: &AgentDiscoveryQuery,
 ) -> Result<Option<AgentDiscoveryScore>, String> {
-    let capability = query.capability.as_deref().map(str::trim).filter(|value| !value.is_empty());
-    let text = query.text.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    let capability = query
+        .capability
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let text = query
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
 
     if capability.is_none() && text.is_none() {
         return Err("discovery query must include a capability or text query".into());
@@ -39,7 +47,10 @@ pub fn score_descriptor(
     }
 
     if capability.is_some_and(|requested| {
-        !descriptor.capabilities.iter().any(|item| item.name == requested)
+        !descriptor
+            .capabilities
+            .iter()
+            .any(|item| item.name == requested)
     }) {
         return Ok(None);
     }
@@ -49,7 +60,9 @@ pub fn score_descriptor(
 
     if let Some(text) = text {
         let terms: Vec<String> = text
-            .split(|character: char| !character.is_alphanumeric() && character != '-' && character != '_')
+            .split(|character: char| {
+                !character.is_alphanumeric() && character != '-' && character != '_'
+            })
             .filter(|term| !term.is_empty())
             .map(str::to_lowercase)
             .collect();
@@ -58,17 +71,29 @@ pub fn score_descriptor(
         }
 
         let name = descriptor.name.to_lowercase();
-        let description = descriptor.description.as_deref().unwrap_or_default().to_lowercase();
+        let description = descriptor
+            .description
+            .as_deref()
+            .unwrap_or_default()
+            .to_lowercase();
         for term in terms {
             let mut term_score = 0;
-            if descriptor.capabilities.iter().any(|item| item.name.to_lowercase().contains(&term)) {
+            if descriptor
+                .capabilities
+                .iter()
+                .any(|item| item.name.to_lowercase().contains(&term))
+            {
                 term_score = term_score.max(30);
             }
             if name.contains(&term) {
                 term_score = term_score.max(20);
             }
             if descriptor.capabilities.iter().any(|item| {
-                item.description.as_deref().unwrap_or_default().to_lowercase().contains(&term)
+                item.description
+                    .as_deref()
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .contains(&term)
             }) {
                 term_score = term_score.max(12);
             }
@@ -86,7 +111,10 @@ pub fn score_descriptor(
         }
     }
 
-    Ok(Some(AgentDiscoveryScore { score, matched_terms }))
+    Ok(Some(AgentDiscoveryScore {
+        score,
+        matched_terms,
+    }))
 }
 
 #[cfg(test)]
@@ -119,12 +147,19 @@ mod tests {
 
     #[test]
     fn exact_capability_is_a_required_filter() {
-        let agent = descriptor("agent-a", "Market Analyst", &[("market-research", "Research")]);
+        let agent = descriptor(
+            "agent-a",
+            "Market Analyst",
+            &[("market-research", "Research")],
+        );
         let query = AgentDiscoveryQuery {
             capability: Some("market-research".into()),
             text: None,
         };
-        assert_eq!(score_descriptor(&agent, &query).unwrap().unwrap().score, 100);
+        assert_eq!(
+            score_descriptor(&agent, &query).unwrap().unwrap().score,
+            100
+        );
 
         let missing = AgentDiscoveryQuery {
             capability: Some("weather".into()),
@@ -145,7 +180,9 @@ mod tests {
             capability: None,
             text: Some("commodity".into()),
         };
-        let first = score_descriptor(&capability_match, &query).unwrap().unwrap();
+        let first = score_descriptor(&capability_match, &query)
+            .unwrap()
+            .unwrap();
         let second = score_descriptor(&name_match, &query).unwrap().unwrap();
         assert!(first.score > second.score);
         assert_eq!(first.matched_terms, vec!["commodity"]);
@@ -153,17 +190,31 @@ mod tests {
 
     #[test]
     fn rejects_empty_or_oversized_queries() {
-        let agent = descriptor("agent-a", "Market Analyst", &[("market-research", "Research")]);
+        let agent = descriptor(
+            "agent-a",
+            "Market Analyst",
+            &[("market-research", "Research")],
+        );
         assert!(score_descriptor(&agent, &AgentDiscoveryQuery::default()).is_err());
-        assert!(score_descriptor(
-            &agent,
-            &AgentDiscoveryQuery { capability: None, text: Some(" ".repeat(257)) }
-        ).is_err());
+        assert!(
+            score_descriptor(
+                &agent,
+                &AgentDiscoveryQuery {
+                    capability: None,
+                    text: Some(" ".repeat(257))
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn capability_filter_can_be_combined_with_text_relevance() {
-        let agent = descriptor("agent-a", "Market Analyst", &[("market-research", "Research")]);
+        let agent = descriptor(
+            "agent-a",
+            "Market Analyst",
+            &[("market-research", "Research")],
+        );
         let query = AgentDiscoveryQuery {
             capability: Some("market-research".into()),
             text: Some("market".into()),

@@ -1,7 +1,7 @@
 mod agent_descriptor_store;
+mod bootstrap;
 mod endpoint_health_store;
 mod endpoint_probe;
-mod bootstrap;
 mod federated_peer;
 mod federated_resolution;
 mod join_verification;
@@ -13,15 +13,17 @@ mod peer_sessions;
 mod peer_store;
 mod peer_transport;
 mod peer_wire;
-mod route_exchange;
 mod route_evidence;
+mod route_exchange;
 mod route_store;
 
 use ai_core::HealthResponse;
 use ai_core::agent_descriptor::SignedAgentDescriptor;
 use ai_core::agent_discovery::{AgentDiscoveryQuery, score_descriptor};
 use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
-use ai_core::provider_selection::{ProviderScoreBreakdown, ProviderSelectionPolicy, rank_providers};
+use ai_core::provider_selection::{
+    ProviderScoreBreakdown, ProviderSelectionPolicy, rank_providers,
+};
 use ai_core::registry::{
     RegistryEntry, Revocation, ServiceRecord, SignedRevocation, SignedServiceRecord,
 };
@@ -515,24 +517,40 @@ async fn register_agent_identity(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<RegisterAgentIdentityRequest>,
-) -> Result<(StatusCode, Json<agent_descriptor_store::AgentIdentityBinding>), (StatusCode, Json<ErrorResponse>)> {
+) -> Result<
+    (
+        StatusCode,
+        Json<agent_descriptor_store::AgentIdentityBinding>,
+    ),
+    (StatusCode, Json<ErrorResponse>),
+> {
     authorize_operator(&state, &headers)?;
     if request.agent_id.trim().is_empty() || request.agent_id.len() > 253 {
-        return Err(error(StatusCode::BAD_REQUEST, "agent_id must contain 1 to 253 characters"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "agent_id must contain 1 to 253 characters",
+        ));
     }
-    state.crypto_registry.provider(&request.signature_algorithm)
+    state
+        .crypto_registry
+        .provider(&request.signature_algorithm)
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     let public_key = hex::decode(&request.public_key)
         .map_err(|_| error(StatusCode::BAD_REQUEST, "public_key must be hexadecimal"))?;
     if public_key.is_empty() || public_key.len() > 4096 {
-        return Err(error(StatusCode::BAD_REQUEST, "public_key has an invalid length"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "public_key has an invalid length",
+        ));
     }
     let binding = agent_descriptor_store::AgentIdentityBinding {
         agent_id: request.agent_id,
         signature_algorithm: request.signature_algorithm,
         public_key: hex::encode(public_key),
     };
-    state.agent_descriptor_store.register_identity(&binding)
+    state
+        .agent_descriptor_store
+        .register_identity(&binding)
         .map_err(|message| error(StatusCode::CONFLICT, message))?;
     Ok((StatusCode::CREATED, Json(binding)))
 }
@@ -542,17 +560,37 @@ async fn publish_agent_descriptor(
     Json(signed): Json<SignedAgentDescriptor>,
 ) -> Result<(StatusCode, Json<SignedAgentDescriptor>), (StatusCode, Json<ErrorResponse>)> {
     let agent_id = signed.descriptor.agent_id.clone();
-    let binding = state.agent_descriptor_store.identity(&agent_id)
+    let binding = state
+        .agent_descriptor_store
+        .identity(&agent_id)
         .map_err(internal_error)?
         .ok_or_else(|| error(StatusCode::FORBIDDEN, "agent identity is not registered"))?;
-    let expected_key = hex::decode(&binding.public_key)
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "stored agent identity key is invalid"))?;
-    signed.verify_identity(&state.crypto_registry, &binding.signature_algorithm, &expected_key)
+    let expected_key = hex::decode(&binding.public_key).map_err(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "stored agent identity key is invalid",
+        )
+    })?;
+    signed
+        .verify_identity(
+            &state.crypto_registry,
+            &binding.signature_algorithm,
+            &expected_key,
+        )
         .map_err(|message| error(StatusCode::UNAUTHORIZED, message))?;
-    if signed.descriptor.expires_at.is_some_and(|expiry| expiry <= now().max(0) as u64) {
-        return Err(error(StatusCode::UNPROCESSABLE_ENTITY, "agent descriptor has expired"));
+    if signed
+        .descriptor
+        .expires_at
+        .is_some_and(|expiry| expiry <= now().max(0) as u64)
+    {
+        return Err(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "agent descriptor has expired",
+        ));
     }
-    state.agent_descriptor_store.put_descriptor(&agent_id, &signed)
+    state
+        .agent_descriptor_store
+        .put_descriptor(&agent_id, &signed)
         .map_err(|message| error(StatusCode::CONFLICT, message))?;
     Ok((StatusCode::OK, Json(signed)))
 }
@@ -561,11 +599,20 @@ async fn get_agent_descriptor(
     State(state): State<AppState>,
     Path(agent_id): Path<String>,
 ) -> Result<Json<SignedAgentDescriptor>, (StatusCode, Json<ErrorResponse>)> {
-    let signed = state.agent_descriptor_store.descriptor(&agent_id)
+    let signed = state
+        .agent_descriptor_store
+        .descriptor(&agent_id)
         .map_err(internal_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "active agent descriptor not found"))?;
-    if signed.descriptor.expires_at.is_some_and(|expiry| expiry <= now().max(0) as u64) {
-        return Err(error(StatusCode::NOT_FOUND, "active agent descriptor not found"));
+    if signed
+        .descriptor
+        .expires_at
+        .is_some_and(|expiry| expiry <= now().max(0) as u64)
+    {
+        return Err(error(
+            StatusCode::NOT_FOUND,
+            "active agent descriptor not found",
+        ));
     }
     Ok(Json(signed))
 }
@@ -579,13 +626,22 @@ async fn discover_agents(
     State(state): State<AppState>,
     Query(query): Query<AgentDiscoverQuery>,
 ) -> Result<Json<Vec<SignedAgentDescriptor>>, (StatusCode, Json<ErrorResponse>)> {
-    let descriptors = state.agent_descriptor_store.list_descriptors()
+    let descriptors = state
+        .agent_descriptor_store
+        .list_descriptors()
         .map_err(internal_error)?
         .into_iter()
         .filter(|signed| {
-            !signed.descriptor.expires_at.is_some_and(|expiry| expiry <= now().max(0) as u64)
+            !signed
+                .descriptor
+                .expires_at
+                .is_some_and(|expiry| expiry <= now().max(0) as u64)
                 && query.capability.as_ref().is_none_or(|capability| {
-                    signed.descriptor.capabilities.iter().any(|item| &item.name == capability)
+                    signed
+                        .descriptor
+                        .capabilities
+                        .iter()
+                        .any(|item| &item.name == capability)
                 })
         })
         .collect();
@@ -612,17 +668,26 @@ async fn search_agents(
 ) -> Result<Json<Vec<AgentSearchResult>>, (StatusCode, Json<ErrorResponse>)> {
     let limit = query.limit.unwrap_or(20);
     if !(1..=100).contains(&limit) {
-        return Err(error(StatusCode::BAD_REQUEST, "limit must be between 1 and 100"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "limit must be between 1 and 100",
+        ));
     }
     let discovery_query = AgentDiscoveryQuery {
         capability: query.capability,
         text: query.q,
     };
-    let descriptors = state.agent_descriptor_store.list_descriptors()
+    let descriptors = state
+        .agent_descriptor_store
+        .list_descriptors()
         .map_err(internal_error)?;
     let mut results = Vec::new();
     for signed in descriptors {
-        if signed.descriptor.expires_at.is_some_and(|expiry| expiry <= now().max(0) as u64) {
+        if signed
+            .descriptor
+            .expires_at
+            .is_some_and(|expiry| expiry <= now().max(0) as u64)
+        {
             continue;
         }
         if let Some(scored) = score_descriptor(&signed.descriptor, &discovery_query)
@@ -636,8 +701,12 @@ async fn search_agents(
         }
     }
     results.sort_by(|left, right| {
-        right.score.cmp(&left.score)
-            .then_with(|| left.descriptor.descriptor.agent_id.cmp(&right.descriptor.descriptor.agent_id))
+        right.score.cmp(&left.score).then_with(|| {
+            left.descriptor
+                .descriptor
+                .agent_id
+                .cmp(&right.descriptor.descriptor.agent_id)
+        })
     });
     results.truncate(limit);
     Ok(Json(results))
@@ -1476,44 +1545,67 @@ async fn record_endpoint_health_observation(
 ) -> Result<Json<endpoint_health_store::EndpointHealthSummary>, (StatusCode, Json<ErrorResponse>)> {
     authorize_operator(&state, &headers)?;
     if request.service_name.trim().is_empty() || request.service_name.len() > 253 {
-        return Err(error(StatusCode::BAD_REQUEST, "service_name must contain 1 to 253 characters"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "service_name must contain 1 to 253 characters",
+        ));
     }
     let route_id = Uuid::parse_str(&request.route_id)
         .map_err(|_| error(StatusCode::BAD_REQUEST, "route_id must be a UUID"))?;
     let timestamp = now();
-    let envelopes = state.route_store
+    let envelopes = state
+        .route_store
         .candidate_envelopes(&request.service_name, timestamp)
         .map_err(internal_error)?;
-    let envelope = envelopes.into_iter().find(|envelope| {
-        envelope.announcement.announcement.route_id == route_id
-            && envelope.announcement.announcement.origin_id == request.origin_id
-    }).ok_or_else(|| error(StatusCode::NOT_FOUND, "active route not found"))?;
+    let envelope = envelopes
+        .into_iter()
+        .find(|envelope| {
+            envelope.announcement.announcement.route_id == route_id
+                && envelope.announcement.announcement.origin_id == request.origin_id
+        })
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "active route not found"))?;
     let (advertiser_id, _, _) = envelope.immediate_advertiser();
-    let peer = state.peer_store.get(advertiser_id).map_err(internal_error)?;
+    let peer = state
+        .peer_store
+        .get(advertiser_id)
+        .map_err(internal_error)?;
     route_evidence::candidate_from_route(
         &envelope,
         state.node_id.as_deref(),
         peer.as_ref(),
         &request.service_name,
         timestamp,
-    ).map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?
-      .ok_or_else(|| error(StatusCode::FORBIDDEN, "route provenance is not eligible for health observation"))?;
+    )
+    .map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?
+    .ok_or_else(|| {
+        error(
+            StatusCode::FORBIDDEN,
+            "route provenance is not eligible for health observation",
+        )
+    })?;
 
     let route = &envelope.announcement.announcement;
-    state.endpoint_health_store.record(&endpoint_health_store::EndpointHealthObservation {
-        route_id: route.route_id.to_string(),
-        origin_id: route.origin_id.clone(),
-        endpoint: route.endpoint.clone(),
-        observed_at: timestamp,
-        success: request.success,
-        latency_ms: request.latency_ms,
-    }).map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
-    state.endpoint_health_store.summary(
-        &route.route_id.to_string(),
-        &route.origin_id,
-        &route.endpoint,
-        timestamp,
-    ).map(Json).map_err(internal_error)
+    state
+        .endpoint_health_store
+        .record(&endpoint_health_store::EndpointHealthObservation {
+            route_id: route.route_id.to_string(),
+            origin_id: route.origin_id.clone(),
+            endpoint: route.endpoint.clone(),
+            observed_at: timestamp,
+            success: request.success,
+            latency_ms: request.latency_ms,
+        })
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    state
+        .endpoint_health_store
+        .summary(
+            &route.route_id.to_string(),
+            &route.origin_id,
+            &route.endpoint,
+            timestamp,
+        )
+        .map(Json)
+        .map_err(internal_error)
 }
 
 /// Rank locally cached routes using verified provenance and any fresh,
@@ -1534,28 +1626,44 @@ async fn probe_route_endpoint(
 ) -> Result<Json<endpoint_health_store::EndpointHealthSummary>, (StatusCode, Json<ErrorResponse>)> {
     authorize_operator(&state, &headers)?;
     if request.service_name.trim().is_empty() || request.service_name.len() > 253 {
-        return Err(error(StatusCode::BAD_REQUEST, "service_name must contain 1 to 253 characters"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "service_name must contain 1 to 253 characters",
+        ));
     }
     let route_id = Uuid::parse_str(&request.route_id)
         .map_err(|_| error(StatusCode::BAD_REQUEST, "route_id must be a UUID"))?;
     let timestamp = now();
-    let envelopes = state.route_store
+    let envelopes = state
+        .route_store
         .candidate_envelopes(&request.service_name, timestamp)
         .map_err(internal_error)?;
-    let envelope = envelopes.into_iter().find(|envelope| {
-        envelope.announcement.announcement.route_id == route_id
-            && envelope.announcement.announcement.origin_id == request.origin_id
-    }).ok_or_else(|| error(StatusCode::NOT_FOUND, "active route not found"))?;
+    let envelope = envelopes
+        .into_iter()
+        .find(|envelope| {
+            envelope.announcement.announcement.route_id == route_id
+                && envelope.announcement.announcement.origin_id == request.origin_id
+        })
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "active route not found"))?;
     let (advertiser_id, _, _) = envelope.immediate_advertiser();
-    let peer = state.peer_store.get(advertiser_id).map_err(internal_error)?;
+    let peer = state
+        .peer_store
+        .get(advertiser_id)
+        .map_err(internal_error)?;
     route_evidence::candidate_from_route(
         &envelope,
         state.node_id.as_deref(),
         peer.as_ref(),
         &request.service_name,
         timestamp,
-    ).map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?
-      .ok_or_else(|| error(StatusCode::FORBIDDEN, "route provenance is not eligible for probing"))?;
+    )
+    .map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?
+    .ok_or_else(|| {
+        error(
+            StatusCode::FORBIDDEN,
+            "route provenance is not eligible for probing",
+        )
+    })?;
 
     let allowed_hosts: std::collections::HashSet<String> = env::var("ENDPOINT_PROBE_ALLOWED_HOSTS")
         .unwrap_or_default()
@@ -1564,36 +1672,54 @@ async fn probe_route_endpoint(
         .filter(|host| !host.is_empty())
         .collect();
     if allowed_hosts.is_empty() {
-        return Err(error(StatusCode::SERVICE_UNAVAILABLE, "endpoint probing is disabled; configure ENDPOINT_PROBE_ALLOWED_HOSTS"));
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "endpoint probing is disabled; configure ENDPOINT_PROBE_ALLOWED_HOSTS",
+        ));
     }
 
     let route = &envelope.announcement.announcement;
-    let previous = state.endpoint_health_store.summary(
-        &route.route_id.to_string(),
-        &route.origin_id,
-        &route.endpoint,
-        timestamp,
-    ).map_err(internal_error)?;
-    if previous.last_observed_at.is_some_and(|last| timestamp.saturating_sub(last) < endpoint_health_store::MIN_OBSERVATION_INTERVAL_SECS) {
-        return Err(error(StatusCode::TOO_MANY_REQUESTS, "route endpoint was probed too recently"));
+    let previous = state
+        .endpoint_health_store
+        .summary(
+            &route.route_id.to_string(),
+            &route.origin_id,
+            &route.endpoint,
+            timestamp,
+        )
+        .map_err(internal_error)?;
+    if previous.last_observed_at.is_some_and(|last| {
+        timestamp.saturating_sub(last) < endpoint_health_store::MIN_OBSERVATION_INTERVAL_SECS
+    }) {
+        return Err(error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "route endpoint was probed too recently",
+        ));
     }
     let latency_ms = endpoint_probe::probe_endpoint(&route.endpoint, &allowed_hosts)
         .await
         .map_err(|message| error(StatusCode::FORBIDDEN, message))?;
-    state.endpoint_health_store.record(&endpoint_health_store::EndpointHealthObservation {
-        route_id: route.route_id.to_string(),
-        origin_id: route.origin_id.clone(),
-        endpoint: route.endpoint.clone(),
-        observed_at: now(),
-        success: latency_ms.is_some(),
-        latency_ms,
-    }).map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
-    state.endpoint_health_store.summary(
-        &route.route_id.to_string(),
-        &route.origin_id,
-        &route.endpoint,
-        now(),
-    ).map(Json).map_err(internal_error)
+    state
+        .endpoint_health_store
+        .record(&endpoint_health_store::EndpointHealthObservation {
+            route_id: route.route_id.to_string(),
+            origin_id: route.origin_id.clone(),
+            endpoint: route.endpoint.clone(),
+            observed_at: now(),
+            success: latency_ms.is_some(),
+            latency_ms,
+        })
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    state
+        .endpoint_health_store
+        .summary(
+            &route.route_id.to_string(),
+            &route.origin_id,
+            &route.endpoint,
+            now(),
+        )
+        .map(Json)
+        .map_err(internal_error)
 }
 
 fn select_cached_routes(
@@ -1602,38 +1728,56 @@ fn select_cached_routes(
     limit: usize,
     timestamp: i64,
 ) -> Result<Vec<RouteSelectionResult>, (StatusCode, Json<ErrorResponse>)> {
-    let envelopes = state.route_store.candidate_envelopes(service_name, timestamp).map_err(internal_error)?;
+    let envelopes = state
+        .route_store
+        .candidate_envelopes(service_name, timestamp)
+        .map_err(internal_error)?;
     let mut evidence = Vec::new();
     for envelope in envelopes {
         let (advertiser_id, _, _) = envelope.immediate_advertiser();
-        let peer = state.peer_store.get(advertiser_id).map_err(internal_error)?;
+        let peer = state
+            .peer_store
+            .get(advertiser_id)
+            .map_err(internal_error)?;
         if let Some(mut item) = route_evidence::candidate_from_route(
-            &envelope, state.node_id.as_deref(), peer.as_ref(), service_name, timestamp,
-        ).map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))? {
-            let health = state.endpoint_health_store.summary(
-                &item.route_id, &item.origin_id, &item.endpoint, timestamp,
-            ).map_err(internal_error)?;
+            &envelope,
+            state.node_id.as_deref(),
+            peer.as_ref(),
+            service_name,
+            timestamp,
+        )
+        .map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?
+        {
+            let health = state
+                .endpoint_health_store
+                .summary(&item.route_id, &item.origin_id, &item.endpoint, timestamp)
+                .map_err(internal_error)?;
             item.candidate.availability_basis_points = health.availability_basis_points;
             evidence.push((item, envelope.announcement, health));
         }
     }
-    let candidates: Vec<_> = evidence.iter().map(|(item, _, _)| item.candidate.clone()).collect();
+    let candidates: Vec<_> = evidence
+        .iter()
+        .map(|(item, _, _)| item.candidate.clone())
+        .collect();
     let ranked = rank_providers(&candidates, &ProviderSelectionPolicy::default())
         .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
     let mut results = Vec::with_capacity(ranked.len().min(limit));
     for ranked_item in ranked.into_iter().take(limit) {
-        if let Some((item, route, health)) = evidence.iter()
+        if let Some((item, route, health)) = evidence
+            .iter()
             .find(|(item, _, _)| item.candidate.provider_id == ranked_item.provider_id)
         {
             results.push(RouteSelectionResult {
-                route: route.clone(), provenance: item.provenance.clone(),
-                score: ranked_item.score, health: Some(health.clone()),
+                route: route.clone(),
+                provenance: item.provenance.clone(),
+                score: ranked_item.score,
+                health: Some(health.clone()),
             });
         }
     }
     Ok(results)
 }
-
 
 /// Bounded local discovery over the active route cache. Federation is added
 /// separately; this endpoint never implies that remote peers were queried.
@@ -1641,16 +1785,22 @@ async fn select_routes_by_capability(
     State(state): State<AppState>,
     Json(request): Json<RouteDiscoverySelectionRequest>,
 ) -> Result<Json<RouteDiscoverySelectionResponse>, (StatusCode, Json<ErrorResponse>)> {
-    request.query.validate()
+    request
+        .query
+        .validate()
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     let limit = request.limit.unwrap_or(20);
     if !(1..=100).contains(&limit) {
-        return Err(error(StatusCode::BAD_REQUEST, "limit must be between 1 and 100"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "limit must be between 1 and 100",
+        ));
     }
 
     const MAX_LOCAL_DISCOVERY_SCAN: usize = 1_000;
     let timestamp = now();
-    let envelopes = state.route_store
+    let envelopes = state
+        .route_store
         .all_candidate_envelopes(timestamp, MAX_LOCAL_DISCOVERY_SCAN)
         .map_err(internal_error)?;
     let scanned_route_count = envelopes.len();
@@ -1659,28 +1809,38 @@ async fn select_routes_by_capability(
 
     for envelope in envelopes {
         let (advertiser_id, _, _) = envelope.immediate_advertiser();
-        let peer = state.peer_store.get(advertiser_id).map_err(internal_error)?;
+        let peer = state
+            .peer_store
+            .get(advertiser_id)
+            .map_err(internal_error)?;
         if let Some((mut item, discovery_match)) = route_evidence::candidate_from_discovery_query(
             &envelope,
             state.node_id.as_deref(),
             peer.as_ref(),
             &request.query,
             timestamp,
-        ).map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))? {
-            let health = state.endpoint_health_store.summary(
-                &item.route_id, &item.origin_id, &item.endpoint, timestamp,
-            ).map_err(internal_error)?;
+        )
+        .map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?
+        {
+            let health = state
+                .endpoint_health_store
+                .summary(&item.route_id, &item.origin_id, &item.endpoint, timestamp)
+                .map_err(internal_error)?;
             item.candidate.availability_basis_points = health.availability_basis_points;
             evidence.push((item, envelope.announcement, health, discovery_match));
         }
     }
 
-    let candidates = evidence.iter().map(|(item, _, _, _)| item.candidate.clone()).collect::<Vec<_>>();
+    let candidates = evidence
+        .iter()
+        .map(|(item, _, _, _)| item.candidate.clone())
+        .collect::<Vec<_>>();
     let ranked = rank_providers(&candidates, &ProviderSelectionPolicy::default())
         .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
     let mut selection = Vec::with_capacity(ranked.len().min(limit));
     for ranked_item in ranked.into_iter().take(limit) {
-        if let Some((item, route, health, discovery_match)) = evidence.iter()
+        if let Some((item, route, health, discovery_match)) = evidence
+            .iter()
             .find(|(item, _, _, _)| item.candidate.provider_id == ranked_item.provider_id)
         {
             selection.push(RouteDiscoverySelectionResult {
@@ -1699,69 +1859,108 @@ async fn select_routes_by_capability(
     }))
 }
 
-
 /// Federated capability discovery. Remote nodes evaluate the same bounded
 /// query; imported routes are then re-admitted and ranked locally.
 async fn select_routes_by_capability_federated(
     State(state): State<AppState>,
     Json(request): Json<RouteDiscoverySelectionRequest>,
 ) -> Result<Json<FederatedRouteDiscoverySelectionResponse>, (StatusCode, Json<ErrorResponse>)> {
-    request.query.validate()
+    request
+        .query
+        .validate()
         .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     let limit = request.limit.unwrap_or(20);
     if !(1..=20).contains(&limit) {
-        return Err(error(StatusCode::BAD_REQUEST, "federated discovery limit must be between 1 and 20"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "federated discovery limit must be between 1 and 20",
+        ));
     }
-    let local_peer_id = state.node_id.as_deref().ok_or_else(|| error(
-        StatusCode::SERVICE_UNAVAILABLE, "federated discovery requires NODE_ID"
-    ))?;
-    let local_signer = state.local_signer.clone().ok_or_else(|| error(
-        StatusCode::SERVICE_UNAVAILABLE, "federated discovery requires NODE_PRIVATE_KEY_PATH"
-    ))?;
-    let client_config = state.peer_client_config.clone().ok_or_else(|| error(
-        StatusCode::SERVICE_UNAVAILABLE, "federated discovery requires PEER_TLS_TRUST_ROOTS_PATH"
-    ))?;
+    let local_peer_id = state.node_id.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "federated discovery requires NODE_ID",
+        )
+    })?;
+    let local_signer = state.local_signer.clone().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "federated discovery requires NODE_PRIVATE_KEY_PATH",
+        )
+    })?;
+    let client_config = state.peer_client_config.clone().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "federated discovery requires PEER_TLS_TRUST_ROOTS_PATH",
+        )
+    })?;
 
     let resolution = crate::federated_peer::resolve_discovery_from_origin(
-        request.query.clone(), limit, local_peer_id, local_signer,
-        state.peer_store.clone(), state.route_store.clone(), state.neighbour_store.clone(),
-        state.peer_sessions.clone(), state.crypto_registry.clone(), client_config,
+        request.query.clone(),
+        limit,
+        local_peer_id,
+        local_signer,
+        state.peer_store.clone(),
+        state.route_store.clone(),
+        state.neighbour_store.clone(),
+        state.peer_sessions.clone(),
+        state.crypto_registry.clone(),
+        client_config,
         state.federated_coordinator.clone(),
-    ).await.map_err(|message| {
+    )
+    .await
+    .map_err(|message| {
         let status = if message.contains("expired") || message.contains("deadline") {
             StatusCode::GATEWAY_TIMEOUT
         } else if message.contains("capacity") || message.contains("waiter limit") {
             StatusCode::TOO_MANY_REQUESTS
-        } else { StatusCode::BAD_GATEWAY };
+        } else {
+            StatusCode::BAD_GATEWAY
+        };
         error(status, message)
     })?;
 
     const MAX_LOCAL_DISCOVERY_SCAN: usize = 1_000;
     let timestamp = now();
-    let envelopes = state.route_store
+    let envelopes = state
+        .route_store
         .all_candidate_envelopes(timestamp, MAX_LOCAL_DISCOVERY_SCAN)
         .map_err(internal_error)?;
     let scan_limit_reached = envelopes.len() == MAX_LOCAL_DISCOVERY_SCAN;
     let mut evidence = Vec::new();
     for envelope in envelopes {
         let (advertiser_id, _, _) = envelope.immediate_advertiser();
-        let peer = state.peer_store.get(advertiser_id).map_err(internal_error)?;
+        let peer = state
+            .peer_store
+            .get(advertiser_id)
+            .map_err(internal_error)?;
         if let Some((mut item, discovery_match)) = route_evidence::candidate_from_discovery_query(
-            &envelope, state.node_id.as_deref(), peer.as_ref(), &request.query, timestamp,
-        ).map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))? {
-            let health = state.endpoint_health_store.summary(
-                &item.route_id, &item.origin_id, &item.endpoint, timestamp,
-            ).map_err(internal_error)?;
+            &envelope,
+            state.node_id.as_deref(),
+            peer.as_ref(),
+            &request.query,
+            timestamp,
+        )
+        .map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?
+        {
+            let health = state
+                .endpoint_health_store
+                .summary(&item.route_id, &item.origin_id, &item.endpoint, timestamp)
+                .map_err(internal_error)?;
             item.candidate.availability_basis_points = health.availability_basis_points;
             evidence.push((item, envelope.announcement, health, discovery_match));
         }
     }
-    let candidates = evidence.iter().map(|(item, _, _, _)| item.candidate.clone()).collect::<Vec<_>>();
+    let candidates = evidence
+        .iter()
+        .map(|(item, _, _, _)| item.candidate.clone())
+        .collect::<Vec<_>>();
     let ranked = rank_providers(&candidates, &ProviderSelectionPolicy::default())
         .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
     let mut selection = Vec::with_capacity(ranked.len().min(limit));
     for ranked_item in ranked.into_iter().take(limit) {
-        if let Some((item, route, health, discovery_match)) = evidence.iter()
+        if let Some((item, route, health, discovery_match)) = evidence
+            .iter()
             .find(|(item, _, _, _)| item.candidate.provider_id == ranked_item.provider_id)
         {
             selection.push(RouteDiscoverySelectionResult {
@@ -1789,11 +1988,17 @@ async fn select_routes(
     Query(query): Query<RouteSelectionQuery>,
 ) -> Result<Json<Vec<RouteSelectionResult>>, (StatusCode, Json<ErrorResponse>)> {
     if query.service_name.trim().is_empty() || query.service_name.len() > 253 {
-        return Err(error(StatusCode::BAD_REQUEST, "service_name must contain 1 to 253 characters"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "service_name must contain 1 to 253 characters",
+        ));
     }
     let limit = query.limit.unwrap_or(20);
     if !(1..=100).contains(&limit) {
-        return Err(error(StatusCode::BAD_REQUEST, "limit must be between 1 and 100"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "limit must be between 1 and 100",
+        ));
     }
     select_cached_routes(&state, &query.service_name, limit, now()).map(Json)
 }
@@ -1803,41 +2008,71 @@ async fn select_routes_federated(
     Query(query): Query<FederatedRouteSelectionQuery>,
 ) -> Result<Json<FederatedRouteSelectionResponse>, (StatusCode, Json<ErrorResponse>)> {
     if query.service_name.trim().is_empty() || query.service_name.len() > 253 {
-        return Err(error(StatusCode::BAD_REQUEST, "service_name must contain 1 to 253 characters"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "service_name must contain 1 to 253 characters",
+        ));
     }
     let limit = query.limit.unwrap_or(20);
     if !(1..=100).contains(&limit) {
-        return Err(error(StatusCode::BAD_REQUEST, "limit must be between 1 and 100"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "limit must be between 1 and 100",
+        ));
     }
-    let local_peer_id = state.node_id.as_deref().ok_or_else(|| error(
-        StatusCode::SERVICE_UNAVAILABLE, "federated selection requires NODE_ID"
-    ))?;
-    let local_signer = state.local_signer.clone().ok_or_else(|| error(
-        StatusCode::SERVICE_UNAVAILABLE, "federated selection requires NODE_PRIVATE_KEY_PATH"
-    ))?;
-    let client_config = state.peer_client_config.clone().ok_or_else(|| error(
-        StatusCode::SERVICE_UNAVAILABLE, "federated selection requires PEER_TLS_TRUST_ROOTS_PATH"
-    ))?;
+    let local_peer_id = state.node_id.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "federated selection requires NODE_ID",
+        )
+    })?;
+    let local_signer = state.local_signer.clone().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "federated selection requires NODE_PRIVATE_KEY_PATH",
+        )
+    })?;
+    let client_config = state.peer_client_config.clone().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "federated selection requires PEER_TLS_TRUST_ROOTS_PATH",
+        )
+    })?;
 
     let resolution = crate::federated_peer::resolve_from_origin(
-        query.service_name.clone(), limit, true, local_peer_id, local_signer,
-        state.peer_store.clone(), state.route_store.clone(), state.neighbour_store.clone(),
-        state.peer_sessions.clone(), state.crypto_registry.clone(), client_config,
+        query.service_name.clone(),
+        limit,
+        true,
+        local_peer_id,
+        local_signer,
+        state.peer_store.clone(),
+        state.route_store.clone(),
+        state.neighbour_store.clone(),
+        state.peer_sessions.clone(),
+        state.crypto_registry.clone(),
+        client_config,
         state.federated_coordinator.clone(),
-    ).await.map_err(|message| {
+    )
+    .await
+    .map_err(|message| {
         let status = if message.contains("expired") || message.contains("deadline") {
             StatusCode::GATEWAY_TIMEOUT
         } else if message.contains("capacity") || message.contains("waiter limit") {
             StatusCode::TOO_MANY_REQUESTS
-        } else { StatusCode::BAD_GATEWAY };
+        } else {
+            StatusCode::BAD_GATEWAY
+        };
         error(status, message)
     })?;
 
     let selection = select_cached_routes(&state, &query.service_name, limit, now())?;
     Ok(Json(FederatedRouteSelectionResponse {
-        selection, resolved_route_count: resolution.routes.len(),
-        resolution_partial: resolution.partial, neighbour_errors: resolution.neighbour_errors,
-        responder_id: resolution.responder_id, request_id: resolution.request_id,
+        selection,
+        resolved_route_count: resolution.routes.len(),
+        resolution_partial: resolution.partial,
+        neighbour_errors: resolution.neighbour_errors,
+        responder_id: resolution.responder_id,
+        request_id: resolution.request_id,
     }))
 }
 
@@ -2019,16 +2254,28 @@ fn app(state: AppState) -> Router {
         .route("/v1/resolve", get(resolve_by_name))
         .route("/v1/discover", get(discover))
         .route("/v1/agents/descriptors", post(publish_agent_descriptor))
-        .route("/v1/agents/descriptors/{agent_id}", get(get_agent_descriptor))
+        .route(
+            "/v1/agents/descriptors/{agent_id}",
+            get(get_agent_descriptor),
+        )
         .route("/v1/agents/discover", get(discover_agents))
         .route("/v1/agents/search", get(search_agents))
         .route("/v1/admin/agents/identities", post(register_agent_identity))
         .route("/v1/routes/resolve", get(resolve_routes))
         .route("/v1/routes/select", get(select_routes))
-        .route("/v1/routes/discover/select", post(select_routes_by_capability))
-        .route("/v1/routes/discover/select/federated", post(select_routes_by_capability_federated))
+        .route(
+            "/v1/routes/discover/select",
+            post(select_routes_by_capability),
+        )
+        .route(
+            "/v1/routes/discover/select/federated",
+            post(select_routes_by_capability_federated),
+        )
         .route("/v1/routes/select/federated", get(select_routes_federated))
-        .route("/v1/admin/endpoint-health/observations", post(record_endpoint_health_observation))
+        .route(
+            "/v1/admin/endpoint-health/observations",
+            post(record_endpoint_health_observation),
+        )
         .route("/v1/admin/routes/probe", post(probe_route_endpoint))
         .route(
             "/v1/routes/resolve/federated",
@@ -3348,20 +3595,18 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(ranked.as_array().unwrap().len(), 1);
         assert!(ranked[0]["score"].as_u64().unwrap() > 0);
-        assert_eq!(ranked[0]["descriptor"]["descriptor"]["agent_id"], "agent-alpha");
+        assert_eq!(
+            ranked[0]["descriptor"]["descriptor"]["agent_id"],
+            "agent-alpha"
+        );
         assert_eq!(ranked[0]["matched_terms"].as_array().unwrap().len(), 2);
 
         // The identity binding and published descriptor survive a database reopen.
         drop(router);
         drop(state);
-        let reopened = AppState::open_with_peer_crypto(
-            &path,
-            Some(token.into()),
-            None,
-            None,
-            registry,
-        )
-        .unwrap();
+        let reopened =
+            AppState::open_with_peer_crypto(&path, Some(token.into()), None, None, registry)
+                .unwrap();
         let (status, persisted) = send(
             app(reopened),
             "GET",
@@ -3373,7 +3618,6 @@ mod tests {
         assert_eq!(persisted["descriptor"]["agent_id"], "agent-alpha");
         assert_eq!(persisted["signature"], signed.signature);
     }
-
 
     #[tokio::test]
     async fn route_selection_returns_verified_local_route_with_unknown_health() {
@@ -3388,7 +3632,8 @@ mod tests {
             Some("node-local".into()),
             Some(signer),
             registry,
-        ).unwrap();
+        )
+        .unwrap();
         let router = app(state);
 
         let (status, _) = send_bearer(
@@ -3403,7 +3648,8 @@ mod tests {
                 "constraints": {"region": "global"},
                 "ttl_secs": 3600
             })),
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::CREATED);
 
         let (status, selected) = send(
@@ -3411,7 +3657,8 @@ mod tests {
             "GET",
             "/v1/routes/select?service_name=weather.lookup".into(),
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(selected.as_array().unwrap().len(), 1);
         assert_eq!(selected[0]["provenance"], "LocalOrigin");
@@ -3431,7 +3678,8 @@ mod tests {
             "GET",
             "/v1/routes/select/federated?service_name=weather.lookup".into(),
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert!(body["error"].as_str().unwrap().contains("NODE_ID"));
 
@@ -3439,15 +3687,22 @@ mod tests {
             &directory.path().join("no-signer.sqlite3"),
             None,
             Some("node-local".into()),
-        ).unwrap();
+        )
+        .unwrap();
         let (status, body) = send(
             app(no_signer),
             "GET",
             "/v1/routes/select/federated?service_name=weather.lookup".into(),
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(body["error"].as_str().unwrap().contains("NODE_PRIVATE_KEY_PATH"));
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("NODE_PRIVATE_KEY_PATH")
+        );
 
         let registry = PeerCryptoRegistry::with_ed25519();
         let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x92; 32]).unwrap();
@@ -3457,15 +3712,21 @@ mod tests {
             Some("node-local".into()),
             Some(signer),
             registry,
-        ).unwrap();
+        )
+        .unwrap();
         let (status, body) = send(
             app(with_signer),
             "GET",
             "/v1/routes/select/federated?service_name=weather.lookup".into(),
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(body["error"].as_str().unwrap().contains("PEER_TLS_TRUST_ROOTS_PATH"));
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("PEER_TLS_TRUST_ROOTS_PATH")
+        );
     }
-
 }

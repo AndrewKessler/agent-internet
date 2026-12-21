@@ -95,7 +95,9 @@ pub fn rank_providers(
         }
         if candidate.relevance_score > PROVIDER_SCORE_SCALE
             || candidate.trust_score > PROVIDER_SCORE_SCALE
-            || candidate.availability_basis_points.is_some_and(|value| value > 10_000)
+            || candidate
+                .availability_basis_points
+                .is_some_and(|value| value > 10_000)
         {
             return Err("provider evidence score is outside its supported range".into());
         }
@@ -108,9 +110,9 @@ pub fn rank_providers(
         .filter(|candidate| {
             candidate.trust_score >= policy.minimum_trust_score
                 && (policy.minimum_availability_basis_points == 0
-                    || candidate.availability_basis_points.is_some_and(|value| {
-                        value >= policy.minimum_availability_basis_points
-                    }))
+                    || candidate
+                        .availability_basis_points
+                        .is_some_and(|value| value >= policy.minimum_availability_basis_points))
                 && (!policy.require_price || candidate.price_microunits.is_some())
         })
         .collect();
@@ -138,11 +140,9 @@ pub fn rank_providers(
         let mut weighted = u128::from(candidate.relevance_score)
             * u128::from(policy.relevance_weight)
             + u128::from(candidate.trust_score) * u128::from(policy.trust_weight);
-        let mut active_weight =
-            u32::from(policy.relevance_weight) + u32::from(policy.trust_weight);
+        let mut active_weight = u32::from(policy.relevance_weight) + u32::from(policy.trust_weight);
         if let Some(availability_score) = availability {
-            weighted +=
-                u128::from(availability_score) * u128::from(policy.availability_weight);
+            weighted += u128::from(availability_score) * u128::from(policy.availability_weight);
             active_weight += u32::from(policy.availability_weight);
         }
         if candidate.price_microunits.is_some() {

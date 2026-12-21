@@ -896,7 +896,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(first.accepted_announcements, 1);
-        assert_eq!(route_store.candidates("weather.lookup", now).unwrap().len(), 1);
+        assert_eq!(
+            route_store.candidates("weather.lookup", now).unwrap().len(),
+            1
+        );
 
         let mut updated_route = original.announcement.clone();
         updated_route.sequence = 2;
@@ -907,9 +910,7 @@ mod tests {
             "node-a",
             &RouteExchangeBatch {
                 protocol_version: ROUTE_EXCHANGE_PROTOCOL_VERSION,
-                announcements: vec![
-                    SignedRouteEnvelope::from_origin(updated).unwrap(),
-                ],
+                announcements: vec![SignedRouteEnvelope::from_origin(updated).unwrap()],
                 withdrawals: Vec::new(),
                 next_cursor: None,
             },
@@ -957,7 +958,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(third.accepted_withdrawals, 1);
-        assert!(route_store.candidates("weather.lookup", now + 2).unwrap().is_empty());
+        assert!(
+            route_store
+                .candidates("weather.lookup", now + 2)
+                .unwrap()
+                .is_empty()
+        );
 
         let stale = apply_inbound_batch(
             "node-a",
@@ -976,7 +982,12 @@ mod tests {
         .unwrap();
         assert_eq!(stale.accepted_announcements, 0);
         assert_eq!(stale.rejected_announcements.len(), 1);
-        assert!(route_store.candidates("weather.lookup", now + 3).unwrap().is_empty());
+        assert!(
+            route_store
+                .candidates("weather.lookup", now + 3)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

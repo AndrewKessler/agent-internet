@@ -32,14 +32,24 @@ pub struct RouteDiscoveryMatch {
 
 impl RouteDiscoveryQuery {
     pub fn validate(&self) -> Result<(), String> {
-        let has_service = self.service_name.as_ref().is_some_and(|value| !value.trim().is_empty());
+        let has_service = self
+            .service_name
+            .as_ref()
+            .is_some_and(|value| !value.trim().is_empty());
         let has_capabilities = !self.capabilities.is_empty();
-        let has_constraints = self.constraints.as_ref().is_some_and(|value| {
-            value.as_object().is_some_and(|object| !object.is_empty())
-        });
-        let has_text = self.q.as_ref().is_some_and(|value| !value.trim().is_empty());
+        let has_constraints = self
+            .constraints
+            .as_ref()
+            .is_some_and(|value| value.as_object().is_some_and(|object| !object.is_empty()));
+        let has_text = self
+            .q
+            .as_ref()
+            .is_some_and(|value| !value.trim().is_empty());
         if !(has_service || has_capabilities || has_constraints || has_text) {
-            return Err("discovery query must include a service name, capability, constraint or text query".into());
+            return Err(
+                "discovery query must include a service name, capability, constraint or text query"
+                    .into(),
+            );
         }
         if let Some(service_name) = &self.service_name {
             if service_name.trim().is_empty() || service_name.len() > 253 {
@@ -59,12 +69,15 @@ impl RouteDiscoveryQuery {
             }
         }
         if let Some(constraints) = &self.constraints {
-            let object = constraints.as_object()
+            let object = constraints
+                .as_object()
                 .ok_or_else(|| "constraints must be a non-empty JSON object".to_string())?;
             if object.is_empty() {
                 return Err("constraints must be a non-empty JSON object".into());
             }
-            if serde_json::to_vec(constraints).map_err(|error| error.to_string())?.len()
+            if serde_json::to_vec(constraints)
+                .map_err(|error| error.to_string())?
+                .len()
                 > MAX_DISCOVERY_CONSTRAINT_BYTES
             {
                 return Err("constraints exceed the maximum serialized size".into());
@@ -90,11 +103,17 @@ impl RouteDiscoveryQuery {
         capabilities: &[String],
         constraints: &Value,
     ) -> Option<RouteDiscoveryMatch> {
-        if self.service_name.as_deref().is_some_and(|required| required != service_name) {
+        if self
+            .service_name
+            .as_deref()
+            .is_some_and(|required| required != service_name)
+        {
             return None;
         }
 
-        let matched_capabilities = self.capabilities.iter()
+        let matched_capabilities = self
+            .capabilities
+            .iter()
             .filter(|required| capabilities.iter().any(|candidate| candidate == *required))
             .cloned()
             .collect::<Vec<_>>();
@@ -102,7 +121,11 @@ impl RouteDiscoveryQuery {
             return None;
         }
 
-        if self.constraints.as_ref().is_some_and(|required| !constraint_subset_matches(required, constraints)) {
+        if self
+            .constraints
+            .as_ref()
+            .is_some_and(|required| !constraint_subset_matches(required, constraints))
+        {
             return None;
         }
         let constraints_matched = self.constraints.is_some();
@@ -111,7 +134,10 @@ impl RouteDiscoveryQuery {
             let searchable = format!("{} {}", service_name, capabilities.join(" "));
             let haystack = tokenize(&searchable);
             let terms = tokenize(query);
-            let matched = terms.into_iter().filter(|term| haystack.contains(term)).collect::<Vec<_>>();
+            let matched = terms
+                .into_iter()
+                .filter(|term| haystack.contains(term))
+                .collect::<Vec<_>>();
             if matched.is_empty() {
                 return None;
             }
@@ -137,7 +163,13 @@ impl RouteDiscoveryQuery {
 }
 
 fn tokenize(value: &str) -> Vec<String> {
-    value.split(|character: char| !character.is_ascii_alphanumeric() && character != '_' && character != '-' && character != '.')
+    value
+        .split(|character: char| {
+            !character.is_ascii_alphanumeric()
+                && character != '_'
+                && character != '-'
+                && character != '.'
+        })
         .filter(|term| !term.is_empty())
         .map(str::to_ascii_lowercase)
         .collect()
@@ -145,9 +177,13 @@ fn tokenize(value: &str) -> Vec<String> {
 
 fn constraint_subset_matches(required: &Value, candidate: &Value) -> bool {
     match (required, candidate) {
-        (Value::Object(required), Value::Object(candidate)) => required.iter().all(|(key, value)| {
-            candidate.get(key).is_some_and(|candidate_value| constraint_subset_matches(value, candidate_value))
-        }),
+        (Value::Object(required), Value::Object(candidate)) => {
+            required.iter().all(|(key, value)| {
+                candidate.get(key).is_some_and(|candidate_value| {
+                    constraint_subset_matches(value, candidate_value)
+                })
+            })
+        }
         _ => required == candidate,
     }
 }
@@ -184,16 +220,20 @@ mod tests {
             ..RouteDiscoveryQuery::default()
         };
         query.validate().unwrap();
-        assert!(query.match_route(
-            "weather.lookup",
-            &["weather".into(), "forecasting".into(), "geospatial".into()],
-            &json!({})
-        ).is_some());
-        assert!(query.match_route(
-            "weather.lookup",
-            &["weather".into()],
-            &json!({})
-        ).is_none());
+        assert!(
+            query
+                .match_route(
+                    "weather.lookup",
+                    &["weather".into(), "forecasting".into(), "geospatial".into()],
+                    &json!({})
+                )
+                .is_some()
+        );
+        assert!(
+            query
+                .match_route("weather.lookup", &["weather".into()], &json!({}))
+                .is_none()
+        );
     }
 
     #[test]
@@ -203,16 +243,24 @@ mod tests {
             ..RouteDiscoveryQuery::default()
         };
         query.validate().unwrap();
-        assert!(query.match_route(
-            "forecast",
-            &[],
-            &json!({"region":"eu","runtime":{"gpu":true,"memory_gb":64},"extra":1})
-        ).is_some());
-        assert!(query.match_route(
-            "forecast",
-            &[],
-            &json!({"region":"us","runtime":{"gpu":true}})
-        ).is_none());
+        assert!(
+            query
+                .match_route(
+                    "forecast",
+                    &[],
+                    &json!({"region":"eu","runtime":{"gpu":true,"memory_gb":64},"extra":1})
+                )
+                .is_some()
+        );
+        assert!(
+            query
+                .match_route(
+                    "forecast",
+                    &[],
+                    &json!({"region":"us","runtime":{"gpu":true}})
+                )
+                .is_none()
+        );
     }
 
     #[test]
@@ -223,43 +271,61 @@ mod tests {
             q: Some("weather forecast".into()),
             ..RouteDiscoveryQuery::default()
         };
-        let matched = query.match_route(
-            "weather.lookup",
-            &["weather".into(), "forecasting".into()],
-            &json!({})
-        ).unwrap();
+        let matched = query
+            .match_route(
+                "weather.lookup",
+                &["weather".into(), "forecasting".into()],
+                &json!({}),
+            )
+            .unwrap();
         assert_eq!(matched.matched_query_terms, vec!["weather"]);
         assert_eq!(matched.relevance_score, 850);
-        assert!(query.match_route(
-            "weather.other",
-            &["weather".into()],
-            &json!({})
-        ).is_none());
+        assert!(
+            query
+                .match_route("weather.other", &["weather".into()], &json!({}))
+                .is_none()
+        );
     }
 
     #[test]
     fn rejects_empty_duplicate_oversized_and_deep_queries() {
         assert!(RouteDiscoveryQuery::default().validate().is_err());
-        assert!(RouteDiscoveryQuery {
-            capabilities: vec!["weather".into(), "weather".into()],
-            ..RouteDiscoveryQuery::default()
-        }.validate().is_err());
-        assert!(RouteDiscoveryQuery {
-            q: Some(" ".into()),
-            ..RouteDiscoveryQuery::default()
-        }.validate().is_err());
-        assert!(RouteDiscoveryQuery {
-            q: Some("!!!".into()),
-            ..RouteDiscoveryQuery::default()
-        }.validate().is_err());
+        assert!(
+            RouteDiscoveryQuery {
+                capabilities: vec!["weather".into(), "weather".into()],
+                ..RouteDiscoveryQuery::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            RouteDiscoveryQuery {
+                q: Some(" ".into()),
+                ..RouteDiscoveryQuery::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            RouteDiscoveryQuery {
+                q: Some("!!!".into()),
+                ..RouteDiscoveryQuery::default()
+            }
+            .validate()
+            .is_err()
+        );
         let mut nested = json!({"a":{}});
         for _ in 0..MAX_DISCOVERY_CONSTRAINT_DEPTH {
             nested = json!({"a":nested});
         }
-        assert!(RouteDiscoveryQuery {
-            constraints: Some(nested),
-            ..RouteDiscoveryQuery::default()
-        }.validate().is_err());
+        assert!(
+            RouteDiscoveryQuery {
+                constraints: Some(nested),
+                ..RouteDiscoveryQuery::default()
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]
@@ -269,8 +335,12 @@ mod tests {
             ..RouteDiscoveryQuery::default()
         };
         let route_caps = vec!["weather".into(), "forecasting".into()];
-        let first = query.match_route("weather.lookup", &route_caps, &json!({})).unwrap();
-        let second = query.match_route("weather.lookup", &route_caps, &json!({})).unwrap();
+        let first = query
+            .match_route("weather.lookup", &route_caps, &json!({}))
+            .unwrap();
+        let second = query
+            .match_route("weather.lookup", &route_caps, &json!({}))
+            .unwrap();
         assert_eq!(first, second);
         assert_eq!(first.relevance_score, 850);
     }

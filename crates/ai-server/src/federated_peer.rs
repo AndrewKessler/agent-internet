@@ -102,18 +102,38 @@ pub async fn resolve_discovery_from_origin(
     coordinator: Arc<FederatedResolveCoordinator>,
 ) -> Result<FederatedResolveResponse, String> {
     let request = FederatedResolveRequest::new_discovery(
-        query, local_peer_id.to_string(), unix_now_ms(), max_results,
+        query,
+        local_peer_id.to_string(),
+        unix_now_ms(),
+        max_results,
     )?;
-    match coordinator.begin(request.clone(), unix_now_ms()).map_err(coordinator_error)? {
+    match coordinator
+        .begin(request.clone(), unix_now_ms())
+        .map_err(coordinator_error)?
+    {
         BeginResult::Cached(response) => Ok((*response).clone()),
-        BeginResult::Waiter(waiter) => waiter.wait().await
-            .map(|response| (*response).clone()).map_err(wait_error),
+        BeginResult::Waiter(waiter) => waiter
+            .wait()
+            .await
+            .map(|response| (*response).clone())
+            .map_err(wait_error),
         BeginResult::Leader(lease) => {
             let response = resolve_origin_leader(
-                &request, true, local_peer_id, local_signer, peer_store, route_store,
-                neighbour_store, sessions, crypto_registry, client_config,
-            ).await?;
-            lease.complete(response.clone(), unix_now_ms()).map_err(coordinator_error)?;
+                &request,
+                true,
+                local_peer_id,
+                local_signer,
+                peer_store,
+                route_store,
+                neighbour_store,
+                sessions,
+                crypto_registry,
+                client_config,
+            )
+            .await?;
+            lease
+                .complete(response.clone(), unix_now_ms())
+                .map_err(coordinator_error)?;
             Ok(response)
         }
     }
@@ -131,7 +151,8 @@ async fn resolve_origin_leader(
     crypto_registry: Arc<PeerCryptoRegistry>,
     client_config: Arc<ClientConfig>,
 ) -> Result<FederatedResolveResponse, String> {
-    let (mut routes, scan_limited) = candidate_routes_for_request(&route_store, request, unix_now_secs())?;
+    let (mut routes, scan_limited) =
+        candidate_routes_for_request(&route_store, request, unix_now_secs())?;
     let mut partial = scan_limited;
     let mut neighbour_errors = Vec::new();
 
@@ -251,7 +272,8 @@ async fn resolve_origin_leader(
             }
         }
 
-        let (updated_routes, scan_limited) = candidate_routes_for_request(&route_store, request, unix_now_secs())?;
+        let (updated_routes, scan_limited) =
+            candidate_routes_for_request(&route_store, request, unix_now_secs())?;
         routes = updated_routes;
         partial |= scan_limited;
     }
@@ -444,7 +466,8 @@ async fn execute_request(
     partial |= scan_limited;
 
     if (local_candidates.is_empty() || request.discovery_query.is_some())
-        && forwarded.remaining_hops > 0 {
+        && forwarded.remaining_hops > 0
+    {
         if let Some(client_config) = client_config {
             let configured_peers = peer_store.list()?;
             neighbour_store.refresh(&configured_peers, local_peer_id, unix_now_secs())?;
@@ -621,7 +644,6 @@ async fn execute_request(
     Ok(response)
 }
 
-
 /// Fetch a bounded route set and apply the carried query on the evaluating node.
 fn candidate_routes_for_request(
     route_store: &RouteStore,
@@ -632,13 +654,21 @@ fn candidate_routes_for_request(
         const MAX_DISCOVERY_SCAN: usize = 1_000;
         let routes = route_store.all_candidate_envelopes(now, MAX_DISCOVERY_SCAN)?;
         let scan_limited = routes.len() == MAX_DISCOVERY_SCAN;
-        let matched = routes.into_iter().filter(|envelope| {
-            let route = &envelope.announcement.announcement;
-            query.match_route(&route.service_name, &route.capabilities, &route.constraints).is_some()
-        }).collect();
+        let matched = routes
+            .into_iter()
+            .filter(|envelope| {
+                let route = &envelope.announcement.announcement;
+                query
+                    .match_route(&route.service_name, &route.capabilities, &route.constraints)
+                    .is_some()
+            })
+            .collect();
         Ok((matched, scan_limited))
     } else {
-        Ok((route_store.candidate_envelopes(&request.service_name, now)?, false))
+        Ok((
+            route_store.candidate_envelopes(&request.service_name, now)?,
+            false,
+        ))
     }
 }
 
@@ -868,11 +898,7 @@ mod network_tests {
             MembershipStore::open(&directory.path().join("node-b-membership.sqlite3")).unwrap(),
         );
         neighbour_store_a
-            .refresh(
-                &[peer_b.clone(), peer_c, peer_d, peer_e],
-                "node-a",
-                now,
-            )
+            .refresh(&[peer_b.clone(), peer_c, peer_d, peer_e], "node-a", now)
             .unwrap();
         neighbour_store_b
             .refresh(std::slice::from_ref(&peer_a), "node-b", now)
@@ -907,10 +933,16 @@ mod network_tests {
             issued_at: now,
             expires_at: now + 3600,
         };
-        let local_signed = SignedRouteAnnouncement::sign_with(local_announcement, &signer_a).unwrap();
-        route_store_a.apply_announcement(&local_signed, now).unwrap();
+        let local_signed =
+            SignedRouteAnnouncement::sign_with(local_announcement, &signer_a).unwrap();
+        route_store_a
+            .apply_announcement(&local_signed, now)
+            .unwrap();
         assert_eq!(
-            route_store_a.candidate_envelopes("weather.lookup", now).unwrap().len(),
+            route_store_a
+                .candidate_envelopes("weather.lookup", now)
+                .unwrap()
+                .len(),
             1,
             "origin node should begin with its own local route"
         );
@@ -988,25 +1020,40 @@ mod network_tests {
             response.partial,
             response.neighbour_errors
         );
-        let origins: Vec<&str> = response.routes.iter()
+        let origins: Vec<&str> = response
+            .routes
+            .iter()
             .map(|route| route.announcement.announcement.origin_id.as_str())
             .collect();
         assert!(!origins.contains(&"node-a"));
         assert!(origins.contains(&"node-b"));
-        assert!(response.routes.iter().all(|route|
-            route.announcement.announcement.service_name == "weather.lookup"
-        ));
-        assert!(response.partial, "failed neighbour must mark response partial");
         assert!(
-            response.neighbour_errors.iter().any(|error| error.peer_id == "node-c"),
+            response
+                .routes
+                .iter()
+                .all(|route| route.announcement.announcement.service_name == "weather.lookup")
+        );
+        assert!(
+            response.partial,
+            "failed neighbour must mark response partial"
+        );
+        assert!(
+            response
+                .neighbour_errors
+                .iter()
+                .any(|error| error.peer_id == "node-c"),
             "failed neighbour must be represented in the response errors"
         );
         assert!(
-            response.neighbour_errors.iter().all(|error| error.peer_id != "node-e"),
+            response
+                .neighbour_errors
+                .iter()
+                .all(|error| error.peer_id != "node-e"),
             "fan-out limit must prevent querying neighbours beyond the configured bound"
         );
         assert!(
-            response.neighbour_errors.len() <= ai_core::federated_resolution::MAX_FEDERATED_RESOLVE_FANOUT,
+            response.neighbour_errors.len()
+                <= ai_core::federated_resolution::MAX_FEDERATED_RESOLVE_FANOUT,
             "neighbour errors must remain bounded by the fan-out limit"
         );
         for route in &response.routes {
@@ -1017,8 +1064,16 @@ mod network_tests {
             .candidate_envelopes("weather.lookup", now_secs())
             .unwrap();
         assert_eq!(imported.len(), 2);
-        assert!(imported.iter().any(|route| route.announcement.announcement.origin_id == "node-a"));
-        assert!(imported.iter().any(|route| route.announcement.announcement.origin_id == "node-b"));
+        assert!(
+            imported
+                .iter()
+                .any(|route| route.announcement.announcement.origin_id == "node-a")
+        );
+        assert!(
+            imported
+                .iter()
+                .any(|route| route.announcement.announcement.origin_id == "node-b")
+        );
     }
 
     /// Exercises recursive federation across A -> B -> C. The matching route

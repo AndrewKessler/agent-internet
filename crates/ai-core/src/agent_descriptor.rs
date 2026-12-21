@@ -45,7 +45,10 @@ fn empty_object() -> Value {
 impl AgentDescriptor {
     pub fn validate(&self) -> Result<(), String> {
         if self.protocol_version != AGENT_DESCRIPTOR_VERSION {
-            return Err(format!("unsupported agent descriptor version: {}", self.protocol_version));
+            return Err(format!(
+                "unsupported agent descriptor version: {}",
+                self.protocol_version
+            ));
         }
         validate_text("agent_id", &self.agent_id, 1, 253)?;
         validate_text("name", &self.name, 1, 128)?;
@@ -53,10 +56,14 @@ impl AgentDescriptor {
             validate_text("description", description, 0, MAX_DESCRIPTOR_TEXT_BYTES)?;
         }
         if self.capabilities.len() > MAX_AGENT_CAPABILITIES {
-            return Err(format!("capabilities must contain at most {MAX_AGENT_CAPABILITIES} entries"));
+            return Err(format!(
+                "capabilities must contain at most {MAX_AGENT_CAPABILITIES} entries"
+            ));
         }
         if self.interfaces.len() > MAX_AGENT_INTERFACES {
-            return Err(format!("interfaces must contain at most {MAX_AGENT_INTERFACES} entries"));
+            return Err(format!(
+                "interfaces must contain at most {MAX_AGENT_INTERFACES} entries"
+            ));
         }
         if !self.metadata.is_object() {
             return Err("metadata must be a JSON object".into());
@@ -69,7 +76,12 @@ impl AgentDescriptor {
                 return Err(format!("duplicate capability: {}", capability.name));
             }
             if let Some(description) = &capability.description {
-                validate_text("capability description", description, 0, MAX_DESCRIPTOR_TEXT_BYTES)?;
+                validate_text(
+                    "capability description",
+                    description,
+                    0,
+                    MAX_DESCRIPTOR_TEXT_BYTES,
+                )?;
             }
         }
 
@@ -85,7 +97,12 @@ impl AgentDescriptor {
     }
 }
 
-fn validate_text(label: &str, value: &str, min_bytes: usize, max_bytes: usize) -> Result<(), String> {
+fn validate_text(
+    label: &str,
+    value: &str,
+    min_bytes: usize,
+    max_bytes: usize,
+) -> Result<(), String> {
     if value.trim().len() < min_bytes {
         return Err(format!("{label} must not be empty"));
     }
@@ -106,25 +123,32 @@ fn validate_identifier(label: &str, value: &str) -> Result<(), String> {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.' | b'_')
         });
     if !valid {
-        return Err(format!("{label} must start with a lowercase letter and contain only lowercase letters, digits, '.', '_' or '-'"));
+        return Err(format!(
+            "{label} must start with a lowercase letter and contain only lowercase letters, digits, '.', '_' or '-'"
+        ));
     }
     Ok(())
 }
 
 fn validate_endpoint(endpoint: &str) -> Result<(), String> {
     if endpoint.len() > MAX_ENDPOINT_BYTES {
-        return Err(format!("endpoint must be {MAX_ENDPOINT_BYTES} bytes or fewer"));
+        return Err(format!(
+            "endpoint must be {MAX_ENDPOINT_BYTES} bytes or fewer"
+        ));
     }
-    let remainder = endpoint.strip_prefix("https://")
+    let remainder = endpoint
+        .strip_prefix("https://")
         .or_else(|| endpoint.strip_prefix("http://"))
         .ok_or_else(|| "endpoint must use http or https".to_string())?;
     let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace) {
-        return Err("endpoint must contain a valid host and must not contain user information".into());
+    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace)
+    {
+        return Err(
+            "endpoint must contain a valid host and must not contain user information".into(),
+        );
     }
     Ok(())
 }
-
 
 /// A descriptor and its signature using the peer crypto provider abstraction.
 ///
@@ -202,15 +226,24 @@ mod tests {
             name: "Commodity Analyst".into(),
             description: Some("Analyses commodity markets".into()),
             capabilities: vec![
-                AgentCapability { name: "market-analysis".into(), description: None },
+                AgentCapability {
+                    name: "market-analysis".into(),
+                    description: None,
+                },
                 AgentCapability {
                     name: "commodity-pricing".into(),
                     description: Some("Produces indicative commodity prices".into()),
                 },
             ],
             interfaces: vec![
-                AgentInterface { protocol: "mcp".into(), endpoint: "https://example.test/mcp".into() },
-                AgentInterface { protocol: "acp".into(), endpoint: "https://example.test/acp".into() },
+                AgentInterface {
+                    protocol: "mcp".into(),
+                    endpoint: "https://example.test/mcp".into(),
+                },
+                AgentInterface {
+                    protocol: "acp".into(),
+                    endpoint: "https://example.test/acp".into(),
+                },
             ],
             metadata: empty_object(),
             expires_at: Some(1_900_000_000),
@@ -239,7 +272,9 @@ mod tests {
     #[test]
     fn rejects_duplicate_or_malformed_capabilities() {
         let mut descriptor = valid_descriptor();
-        descriptor.capabilities.push(descriptor.capabilities[0].clone());
+        descriptor
+            .capabilities
+            .push(descriptor.capabilities[0].clone());
         assert!(descriptor.validate().unwrap_err().contains("duplicate"));
         let mut descriptor = valid_descriptor();
         descriptor.capabilities[0].name = "Market Analysis".into();
@@ -260,7 +295,10 @@ mod tests {
     fn enforces_capability_and_interface_limits() {
         let mut descriptor = valid_descriptor();
         descriptor.capabilities = (0..=MAX_AGENT_CAPABILITIES)
-            .map(|index| AgentCapability { name: format!("capability-{index}"), description: None })
+            .map(|index| AgentCapability {
+                name: format!("capability-{index}"),
+                description: None,
+            })
             .collect();
         assert!(descriptor.validate().is_err());
         let mut descriptor = valid_descriptor();
@@ -316,5 +354,4 @@ mod tests {
         signed.signature_algorithm = "unknown-signature".into();
         assert!(signed.verify(&registry).is_err());
     }
-
 }

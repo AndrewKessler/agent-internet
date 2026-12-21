@@ -258,16 +258,24 @@ mod tests {
             q: Some("forecast".into()),
             ..RouteDiscoveryQuery::default()
         };
-        let request = FederatedResolveRequest::new_discovery(
-            query.clone(), "node-a".into(), 1_000, 10,
-        ).unwrap();
+        let request =
+            FederatedResolveRequest::new_discovery(query.clone(), "node-a".into(), 1_000, 10)
+                .unwrap();
         assert_eq!(request.discovery_query, Some(query));
-        assert_eq!(request.protocol_version, FEDERATED_DISCOVERY_PROTOCOL_VERSION);
+        assert_eq!(
+            request.protocol_version,
+            FEDERATED_DISCOVERY_PROTOCOL_VERSION
+        );
         assert_eq!(request.service_name, "__route_discovery_v2__");
         request.validate_origin(1_000).unwrap();
 
         let mut invalid = request.clone();
-        invalid.discovery_query.as_mut().unwrap().capabilities.clear();
+        invalid
+            .discovery_query
+            .as_mut()
+            .unwrap()
+            .capabilities
+            .clear();
         invalid.discovery_query.as_mut().unwrap().constraints = None;
         invalid.discovery_query.as_mut().unwrap().q = None;
         assert!(invalid.validate_origin(1_000).is_err());
