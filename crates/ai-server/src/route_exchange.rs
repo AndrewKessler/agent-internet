@@ -736,6 +736,12 @@ pub async fn sync_with_peer(
         PeerWireMessage::AgentDescriptorSyncResponse(_) => {
             return Err("received an agent-descriptor response while awaiting route sync".into());
         }
+        PeerWireMessage::AgentFederatedSearchRequest(_) => {
+            return Err("received a federated agent-search request while awaiting route sync".into());
+        }
+        PeerWireMessage::AgentFederatedSearchResponse(_) => {
+            return Err("received a federated agent-search response while awaiting route sync".into());
+        }
         PeerWireMessage::JoinVerificationChallenge(_) => {
             return Err("received a join-verification challenge while awaiting route sync".into());
         }
