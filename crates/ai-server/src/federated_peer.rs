@@ -812,10 +812,10 @@ mod network_tests {
     }
 
     /// Exercises a real TCP + hybrid TLS + mutual peer-authentication exchange.
-    /// Node A already has a local candidate and must still query node B when
-    /// explicit federated selection requests a neighbour refresh.
+    /// Node A has a local route that fails the requested region constraint.
+    /// It must still query node B and return B's capability match.
     #[tokio::test]
-    async fn two_node_federation_refreshes_candidates_when_local_route_exists() {
+    async fn two_node_federation_discovers_remote_capability_with_local_nonmatch() {
         let directory = tempdir().unwrap();
         let now = now_secs();
         let registry = Arc::new(PeerCryptoRegistry::with_ed25519());
@@ -958,10 +958,14 @@ mod network_tests {
             .unwrap();
         });
 
-        let response = resolve_from_origin(
-            "weather.lookup".into(),
+        let response = resolve_discovery_from_origin(
+            ai_core::route_discovery::RouteDiscoveryQuery {
+                capabilities: vec!["weather".into()],
+                constraints: Some(serde_json::json!({"region":"global"})),
+                q: Some("weather".into()),
+                ..Default::default()
+            },
             10,
-            true,
             "node-a",
             signer_a,
             peer_store_a,
@@ -979,15 +983,15 @@ mod network_tests {
 
         assert_eq!(
             response.routes.len(),
-            2,
-            "federated selection should preserve the local route and import the remote route; partial={}, neighbour_errors={:?}",
+            1,
+            "federated discovery should return only the remote capability/constraint match; partial={}, neighbour_errors={:?}",
             response.partial,
             response.neighbour_errors
         );
         let origins: Vec<&str> = response.routes.iter()
             .map(|route| route.announcement.announcement.origin_id.as_str())
             .collect();
-        assert!(origins.contains(&"node-a"));
+        assert!(!origins.contains(&"node-a"));
         assert!(origins.contains(&"node-b"));
         assert!(response.routes.iter().all(|route|
             route.announcement.announcement.service_name == "weather.lookup"
