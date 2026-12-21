@@ -248,7 +248,7 @@ mod tests {
         let path = directory.path().join("persistent.sqlite3");
         {
             let store = EndpointHealthStore::open(&path).unwrap();
-            for at in 1..=3 {
+            for at in [10, 20, 30] {
                 store.record(&observation(at, true, Some(20))).unwrap();
             }
         }
