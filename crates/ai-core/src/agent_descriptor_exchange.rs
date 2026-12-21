@@ -69,7 +69,10 @@ impl AgentDescriptorExchangeAck {
         if self.protocol_version != AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION {
             return Err("unsupported agent-descriptor exchange acknowledgement version".into());
         }
-        if self.next_cursor.is_some_and(|offset| offset > MAX_AGENT_DESCRIPTOR_SYNC_OFFSET) {
+        if self
+            .next_cursor
+            .is_some_and(|offset| offset > MAX_AGENT_DESCRIPTOR_SYNC_OFFSET)
+        {
             return Err(
                 "agent-descriptor acknowledgement cursor exceeds the configured bound".into(),
             );
