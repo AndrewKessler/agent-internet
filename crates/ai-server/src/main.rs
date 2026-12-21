@@ -1425,6 +1425,28 @@ struct FederatedRouteSelectionResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct RouteDiscoverySelectionRequest {
+    query: ai_core::route_discovery::RouteDiscoveryQuery,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+struct RouteDiscoverySelectionResult {
+    route: SignedRouteAnnouncement,
+    provenance: route_evidence::RouteProvenance,
+    score: ProviderScoreBreakdown,
+    health: endpoint_health_store::EndpointHealthSummary,
+    discovery_match: ai_core::route_discovery::RouteDiscoveryMatch,
+}
+
+#[derive(Debug, Serialize)]
+struct RouteDiscoverySelectionResponse {
+    selection: Vec<RouteDiscoverySelectionResult>,
+    scanned_route_count: usize,
+    scan_limit_reached: bool,
+}
+
+#[derive(Debug, Deserialize)]
 struct EndpointHealthObservationRequest {
     service_name: String,
     route_id: String,
@@ -1599,6 +1621,71 @@ fn select_cached_routes(
         }
     }
     Ok(results)
+}
+
+
+/// Bounded local discovery over the active route cache. Federation is added
+/// separately; this endpoint never implies that remote peers were queried.
+async fn select_routes_by_capability(
+    State(state): State<AppState>,
+    Json(request): Json<RouteDiscoverySelectionRequest>,
+) -> Result<Json<RouteDiscoverySelectionResponse>, (StatusCode, Json<ErrorResponse>)> {
+    request.query.validate()
+        .map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    let limit = request.limit.unwrap_or(20);
+    if !(1..=100).contains(&limit) {
+        return Err(error(StatusCode::BAD_REQUEST, "limit must be between 1 and 100"));
+    }
+
+    const MAX_LOCAL_DISCOVERY_SCAN: usize = 1_000;
+    let timestamp = now();
+    let envelopes = state.route_store
+        .all_candidate_envelopes(timestamp, MAX_LOCAL_DISCOVERY_SCAN)
+        .map_err(internal_error)?;
+    let scanned_route_count = envelopes.len();
+    let scan_limit_reached = scanned_route_count == MAX_LOCAL_DISCOVERY_SCAN;
+    let mut evidence = Vec::new();
+
+    for envelope in envelopes {
+        let (advertiser_id, _, _) = envelope.immediate_advertiser();
+        let peer = state.peer_store.get(advertiser_id).map_err(internal_error)?;
+        if let Some((mut item, discovery_match)) = route_evidence::candidate_from_discovery_query(
+            &envelope,
+            state.node_id.as_deref(),
+            peer.as_ref(),
+            &request.query,
+            timestamp,
+        ).map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))? {
+            let health = state.endpoint_health_store.summary(
+                &item.route_id, &item.origin_id, &item.endpoint, timestamp,
+            ).map_err(internal_error)?;
+            item.candidate.availability_basis_points = health.availability_basis_points;
+            evidence.push((item, envelope.announcement, health, discovery_match));
+        }
+    }
+
+    let candidates = evidence.iter().map(|(item, _, _, _)| item.candidate.clone()).collect::<Vec<_>>();
+    let ranked = rank_providers(&candidates, &ProviderSelectionPolicy::default())
+        .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
+    let mut selection = Vec::with_capacity(ranked.len().min(limit));
+    for ranked_item in ranked.into_iter().take(limit) {
+        if let Some((item, route, health, discovery_match)) = evidence.iter()
+            .find(|(item, _, _, _)| item.candidate.provider_id == ranked_item.provider_id)
+        {
+            selection.push(RouteDiscoverySelectionResult {
+                route: route.clone(),
+                provenance: item.provenance.clone(),
+                score: ranked_item.score,
+                health: health.clone(),
+                discovery_match: discovery_match.clone(),
+            });
+        }
+    }
+    Ok(Json(RouteDiscoverySelectionResponse {
+        selection,
+        scanned_route_count,
+        scan_limit_reached,
+    }))
 }
 
 async fn select_routes(
@@ -1842,6 +1929,7 @@ fn app(state: AppState) -> Router {
         .route("/v1/admin/agents/identities", post(register_agent_identity))
         .route("/v1/routes/resolve", get(resolve_routes))
         .route("/v1/routes/select", get(select_routes))
+        .route("/v1/routes/discover/select", post(select_routes_by_capability))
         .route("/v1/routes/select/federated", get(select_routes_federated))
         .route("/v1/admin/endpoint-health/observations", post(record_endpoint_health_observation))
         .route("/v1/admin/routes/probe", post(probe_route_endpoint))
