@@ -792,14 +792,16 @@ async fn search_agents_federated(
         if signed.descriptor.expires_at.is_some_and(|expiry| expiry <= timestamp) {
             continue;
         }
+        let agent_id = signed.descriptor.agent_id.clone();
+        // A local descriptor always takes precedence over remote advertisements
+        // with the same identity, even when the local record does not match.
+        local_ids.insert(agent_id.clone());
         signed.verify(&state.crypto_registry).map_err(internal_error)?;
         let Some(scored) = score_descriptor(&signed.descriptor, &discovery_query)
             .map_err(|message| error(StatusCode::BAD_REQUEST, message))?
         else {
             continue;
         };
-        let agent_id = signed.descriptor.agent_id.clone();
-        local_ids.insert(agent_id.clone());
         let binding = state.agent_descriptor_store.identity(&agent_id).map_err(internal_error)?;
         let identity_bound = binding.is_some_and(|binding| {
             binding.signature_algorithm == signed.signature_algorithm
