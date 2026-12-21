@@ -961,6 +961,12 @@ mod network_tests {
         let server_coordinator = coordinator_b.clone();
 
         let server_client_config = client_config.clone();
+        let server_imported_agent_store = Arc::new(
+            ImportedAgentDescriptorStore::open(
+                &directory.path().join("node-b-imported-agents.sqlite3"),
+            )
+            .unwrap(),
+        );
         let server_task = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let tls = tls_acceptor(server_config).accept(socket).await.unwrap();
@@ -979,12 +985,7 @@ mod network_tests {
                 server_peer_store,
                 server_route_store,
                 server_membership_store,
-                Arc::new(
-                    ImportedAgentDescriptorStore::open(
-                        &directory.path().join("node-b-imported-agents.sqlite3"),
-                    )
-                    .unwrap(),
-                ),
+                server_imported_agent_store,
                 server_registry,
                 "node-b",
                 server_signer,
@@ -1204,6 +1205,12 @@ mod network_tests {
         let c_coordinator = coordinator_c.clone();
         let c_server_config = server_config.clone();
         let c_client_config = client_config.clone();
+        let c_imported_agent_store = Arc::new(
+            ImportedAgentDescriptorStore::open(
+                &directory.path().join("three-c-imported-agents.sqlite3"),
+            )
+            .unwrap(),
+        );
         let c_task = tokio::spawn(async move {
             let (socket, _) = listener_c.accept().await.unwrap();
             let tls = tls_acceptor(c_server_config).accept(socket).await.unwrap();
@@ -1222,12 +1229,7 @@ mod network_tests {
                 c_peer_store,
                 c_route_store,
                 c_membership_store_task,
-                Arc::new(
-                    ImportedAgentDescriptorStore::open(
-                        &directory.path().join("three-c-imported-agents.sqlite3"),
-                    )
-                    .unwrap(),
-                ),
+                c_imported_agent_store,
                 c_registry,
                 "node-c",
                 c_signer,
@@ -1250,6 +1252,12 @@ mod network_tests {
         let b_coordinator = coordinator_b.clone();
         let b_server_config = server_config.clone();
         let b_client_config = client_config.clone();
+        let b_imported_agent_store = Arc::new(
+            ImportedAgentDescriptorStore::open(
+                &directory.path().join("three-b-imported-agents.sqlite3"),
+            )
+            .unwrap(),
+        );
         let b_task = tokio::spawn(async move {
             let (socket, _) = listener_b.accept().await.unwrap();
             let tls = tls_acceptor(b_server_config).accept(socket).await.unwrap();
@@ -1268,12 +1276,7 @@ mod network_tests {
                 b_peer_store,
                 b_route_store,
                 b_membership_store,
-                Arc::new(
-                    ImportedAgentDescriptorStore::open(
-                        &directory.path().join("three-b-imported-agents.sqlite3"),
-                    )
-                    .unwrap(),
-                ),
+                b_imported_agent_store,
                 b_registry,
                 "node-b",
                 b_signer,
