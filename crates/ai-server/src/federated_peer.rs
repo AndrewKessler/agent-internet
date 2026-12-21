@@ -773,7 +773,6 @@ fn unix_now_ms() -> i64 {
 mod network_tests {
     use super::*;
     use crate::{
-        agent_descriptor_store::AgentDescriptorStore,
         federated_resolution::FederatedResolveCoordinator,
         imported_agent_descriptor_store::ImportedAgentDescriptorStore,
         membership_store::MembershipStore,
@@ -980,7 +979,6 @@ mod network_tests {
                 server_peer_store,
                 server_route_store,
                 server_membership_store,
-                Arc::new(AgentDescriptorStore::open(&directory.path().join("node-b-agents.sqlite3")).unwrap()),
                 Arc::new(ImportedAgentDescriptorStore::open(&directory.path().join("node-b-imported-agents.sqlite3")).unwrap()),
                 server_registry,
                 "node-b",
@@ -1219,7 +1217,6 @@ mod network_tests {
                 c_peer_store,
                 c_route_store,
                 c_membership_store_task,
-                Arc::new(AgentDescriptorStore::open(&directory.path().join("three-c-agents.sqlite3")).unwrap()),
                 Arc::new(ImportedAgentDescriptorStore::open(&directory.path().join("three-c-imported-agents.sqlite3")).unwrap()),
                 c_registry,
                 "node-c",
@@ -1261,7 +1258,6 @@ mod network_tests {
                 b_peer_store,
                 b_route_store,
                 b_membership_store,
-                Arc::new(AgentDescriptorStore::open(&directory.path().join("three-b-agents.sqlite3")).unwrap()),
                 Arc::new(ImportedAgentDescriptorStore::open(&directory.path().join("three-b-imported-agents.sqlite3")).unwrap()),
                 b_registry,
                 "node-b",
