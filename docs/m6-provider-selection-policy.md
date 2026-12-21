@@ -1,4 +1,4 @@
-# M6.2 multi-signal provider selection policy
+# M6 provider selection policy
 
 ## Purpose
 
@@ -47,3 +47,14 @@ A score is a decision-support output, not a guarantee. It does not establish tha
 The selection adapter must derive trust from explicit identity and policy evidence, availability from observed health data with a defined measurement window, and price from comparable provider quotes. The core selector deliberately accepts these as inputs without pretending that descriptor metadata proves them.
 
 The next integration increment will connect the selector to verified registry/route provenance and carefully scoped local health observations. Peer-to-peer liveness must not be misrepresented as endpoint uptime. A subsequent increment will define a signed, expiring price-quote model before exposing an end-to-end selection endpoint.
+
+
+## M6.4 explicit endpoint-availability evidence
+
+M6.4 makes endpoint availability explicitly optional in the core candidate model. A candidate can carry independently observed availability (0 to 10000 basis points), or `None` when no endpoint-health measurement exists.
+
+When no minimum availability threshold is configured, an unmeasured endpoint remains eligible and the availability weight is removed from that candidate's score denominator. The selector does not convert unknown availability into zero. If an operator configures a positive minimum availability threshold, candidates without a measurement are excluded because they cannot demonstrate that requirement.
+
+This distinction is important in a federated network. A successful authenticated connection to a neighbour establishes that the peer was reachable at that time. It does not establish that every service endpoint advertised by that peer is healthy, reachable, or performing correctly. Neighbour liveness must therefore not be copied into `availability_basis_points`.
+
+M6.4 changes the core evidence representation and scoring semantics only. It does not yet add an endpoint probe system, a persistent endpoint-health measurement window, or a public end-to-end provider-selection endpoint. Those require a separately defined observer, sampling policy, freshness limit and evidence provenance. Route signature and immediate-advertiser validation remain the basis for route authenticity and provenance; they are not endpoint-health measurements.
