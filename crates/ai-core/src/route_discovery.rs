@@ -71,8 +71,11 @@ impl RouteDiscoveryQuery {
             validate_constraint_depth(constraints, 1)?;
         }
         if let Some(query) = &self.q {
-            if query.trim().is_empty() || query.len() > MAX_DISCOVERY_QUERY_TEXT_BYTES {
-                return Err("q must contain 1 to 256 bytes".into());
+            if query.trim().is_empty()
+                || query.len() > MAX_DISCOVERY_QUERY_TEXT_BYTES
+                || tokenize(query).is_empty()
+            {
+                return Err("q must contain searchable text of 1 to 256 bytes".into());
             }
         }
         Ok(())
@@ -240,6 +243,10 @@ mod tests {
         }.validate().is_err());
         assert!(RouteDiscoveryQuery {
             q: Some(" ".into()),
+            ..RouteDiscoveryQuery::default()
+        }.validate().is_err());
+        assert!(RouteDiscoveryQuery {
+            q: Some("!!!".into()),
             ..RouteDiscoveryQuery::default()
         }.validate().is_err());
         let mut nested = json!({"a":{}});
