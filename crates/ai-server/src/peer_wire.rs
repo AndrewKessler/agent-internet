@@ -79,7 +79,8 @@ mod tests {
     #[test]
     fn agent_descriptor_exchange_messages_have_explicit_discriminators() {
         let request = PeerWireMessage::AgentDescriptorSyncRequest(AgentDescriptorExchangeBatch {
-            protocol_version: ai_core::agent_descriptor_exchange::AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION,
+            protocol_version:
+                ai_core::agent_descriptor_exchange::AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION,
             descriptors: Vec::new(),
             next_cursor: None,
         });
