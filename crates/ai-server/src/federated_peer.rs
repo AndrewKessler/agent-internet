@@ -1283,6 +1283,7 @@ mod network_tests {
         let peer_store_c =
             Arc::new(PeerStore::open(&directory.path().join("three-c-peers.sqlite3")).unwrap());
         peer_store_a.insert(&peer_b_at_a).unwrap();
+        peer_store_a.insert(&unavailable_peer).unwrap();
         peer_store_b.insert(&peer_a_at_b).unwrap();
         peer_store_b.insert(&peer_c_at_b).unwrap();
         peer_store_c.insert(&peer_b_at_c).unwrap();
@@ -1307,7 +1308,7 @@ mod network_tests {
             NeighbourStore::open(&directory.path().join("three-c-neighbours.sqlite3")).unwrap(),
         );
         neighbour_store_a
-            .refresh(std::slice::from_ref(&peer_b_at_a), "node-a", now)
+            .refresh(&[peer_b_at_a.clone(), unavailable_peer.clone()], "node-a", now)
             .unwrap();
         neighbour_store_b
             .refresh(&[peer_a_at_b.clone(), peer_c_at_b.clone()], "node-b", now)
@@ -1541,6 +1542,15 @@ mod network_tests {
         );
         peer_b_at_a.permissions.import_agent_descriptors = true;
 
+        let signer_c =
+            Arc::new(PeerSigningKey::from_secret(&registry, "ed25519", vec![0x64; 32]).unwrap());
+        let mut unavailable_peer = peer_record(
+            "node-c",
+            &signer_c,
+            "https://127.0.0.1:1".into(),
+        );
+        unavailable_peer.permissions.import_agent_descriptors = true;
+
         let mut peer_a_at_b = peer_record("node-a", &signer_a, "https://localhost:1".into());
         peer_a_at_b.permissions.export_agent_descriptors = true;
 
@@ -1676,10 +1686,13 @@ mod network_tests {
 
         server_task.await.unwrap();
 
-        assert!(!partial, "healthy single-neighbour search should be complete: {errors:?}");
-        assert!(errors.is_empty());
+        assert!(partial, "unavailable neighbour must mark results partial");
+        assert!(
+            errors.iter().any(|error| error.peer_id == "node-c"),
+            "unavailable neighbour must be identified in the error metadata: {errors:?}"
+        );
         let eligible = imported_agent_store_a
-            .list_eligible(&[peer_b_at_a], &registry, now_secs())
+            .list_eligible(&[peer_b_at_a, unavailable_peer], &registry, now_secs())
             .unwrap();
         assert_eq!(eligible.len(), 1);
         assert_eq!(
