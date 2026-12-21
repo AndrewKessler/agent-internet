@@ -100,6 +100,39 @@ pub fn candidate_from_route(
     }))
 }
 
+/// Apply a general route discovery query before constructing the same
+/// cryptographic provenance evidence used by exact-name provider selection.
+pub fn candidate_from_discovery_query(
+    envelope: &SignedRouteEnvelope,
+    local_node_id: Option<&str>,
+    advertiser_peer: Option<&PeerRecord>,
+    query: &ai_core::route_discovery::RouteDiscoveryQuery,
+    now: i64,
+) -> Result<Option<(RouteProviderEvidence, ai_core::route_discovery::RouteDiscoveryMatch)>, String> {
+    query.validate()?;
+    envelope.announcement.validate_at(now)?;
+    envelope.verify()?;
+    let route = &envelope.announcement.announcement;
+    let Some(route_match) = query.match_route(
+        &route.service_name,
+        &route.capabilities,
+        &route.constraints,
+    ) else {
+        return Ok(None);
+    };
+    let Some(mut evidence) = candidate_from_route(
+        envelope,
+        local_node_id,
+        advertiser_peer,
+        &route.service_name,
+        now,
+    )? else {
+        return Ok(None);
+    };
+    evidence.candidate.relevance_score = route_match.relevance_score;
+    Ok(Some((evidence, route_match)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
