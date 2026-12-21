@@ -245,6 +245,28 @@ mod tests {
     }
 
     #[test]
+    fn discovery_request_carries_and_validates_the_complete_query() {
+        let query = RouteDiscoveryQuery {
+            capabilities: vec!["weather".into(), "forecasting".into()],
+            constraints: Some(serde_json::json!({"region":"eu"})),
+            q: Some("forecast".into()),
+            ..RouteDiscoveryQuery::default()
+        };
+        let request = FederatedResolveRequest::new_discovery(
+            query.clone(), "node-a".into(), 1_000, 10,
+        ).unwrap();
+        assert_eq!(request.discovery_query, Some(query));
+        assert_eq!(request.service_name, "__route_discovery_v1__");
+        request.validate_origin(1_000).unwrap();
+
+        let mut invalid = request;
+        invalid.discovery_query.as_mut().unwrap().capabilities.clear();
+        invalid.discovery_query.as_mut().unwrap().constraints = None;
+        invalid.discovery_query.as_mut().unwrap().q = None;
+        assert!(invalid.validate_origin(1_000).is_err());
+    }
+
+    #[test]
     fn origin_request_is_bounded_and_clamps_result_count() {
         let request =
             FederatedResolveRequest::new("weather.lookup".into(), "node-a".into(), 1_000, 500)
