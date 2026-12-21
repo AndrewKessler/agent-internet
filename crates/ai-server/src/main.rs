@@ -767,7 +767,7 @@ async fn search_agents_federated(
     let client_config = state.peer_client_config.clone().ok_or_else(|| {
         error(StatusCode::SERVICE_UNAVAILABLE, "federated agent search requires PEER_TLS_TRUST_ROOTS_PATH")
     })?;
-    let (mut partial, neighbour_errors) = federated_peer::search_agent_descriptors_from_neighbours(
+    let (partial, neighbour_errors) = federated_peer::search_agent_descriptors_from_neighbours(
         discovery_query.clone(),
         limit,
         local_peer_id,
