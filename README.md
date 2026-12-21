@@ -178,3 +178,8 @@ M4.5 adds a combined operator peer-health view, explicit retry recovery for appr
 ## M6.6 persistent endpoint-health evidence
 
 M6.6 adds a persistent, route-bound endpoint-health observation store. An operator-authenticated observer reports success/failure and latency for an active route using `POST /v1/admin/endpoint-health/observations`; the server derives the endpoint from the currently verified signed route rather than accepting a caller-supplied URL. The route selector incorporates availability only after at least three observations in the rolling 24-hour window and a latest observation no older than five minutes. Missing or stale health remains unknown. This increment provides trusted-observer ingestion and scoring integration, not an outbound probe runner; the observer must be a locally trusted probe process. See [M6 provider selection policy](docs/m6-provider-selection-policy.md).
+
+
+## M6.7 controlled endpoint probing
+
+M6.7 adds operator-triggered HTTPS probes for verified local route-cache entries through `POST /v1/admin/routes/probe`. Probing is disabled by default and requires the exact-host `ENDPOINT_PROBE_ALLOWED_HOSTS` allowlist. The probe rejects IP literals, credentials, non-HTTPS URLs, non-public DNS answers and redirects; pins the selected DNS result for the connection; validates TLS against public roots; and uses a five-second timeout. Only HTTP 2xx responses count as success. This increment is manually triggered and does not yet provide scheduled probing or protocol-specific health checks. See [M6 provider selection policy](docs/m6-provider-selection-policy.md).
