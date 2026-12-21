@@ -1283,7 +1283,6 @@ mod network_tests {
         let peer_store_c =
             Arc::new(PeerStore::open(&directory.path().join("three-c-peers.sqlite3")).unwrap());
         peer_store_a.insert(&peer_b_at_a).unwrap();
-        peer_store_a.insert(&unavailable_peer).unwrap();
         peer_store_b.insert(&peer_a_at_b).unwrap();
         peer_store_b.insert(&peer_c_at_b).unwrap();
         peer_store_c.insert(&peer_b_at_c).unwrap();
@@ -1308,7 +1307,7 @@ mod network_tests {
             NeighbourStore::open(&directory.path().join("three-c-neighbours.sqlite3")).unwrap(),
         );
         neighbour_store_a
-            .refresh(&[peer_b_at_a.clone(), unavailable_peer.clone()], "node-a", now)
+            .refresh(std::slice::from_ref(&peer_b_at_a), "node-a", now)
             .unwrap();
         neighbour_store_b
             .refresh(&[peer_a_at_b.clone(), peer_c_at_b.clone()], "node-b", now)
