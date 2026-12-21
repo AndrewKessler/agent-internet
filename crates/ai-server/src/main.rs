@@ -3669,6 +3669,172 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn capability_discovery_api_filters_routes_and_returns_match_evidence() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("capability-discovery.sqlite3");
+        let token = "capability-discovery-admin-token-with-more-than-32-characters";
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x93; 32]).unwrap();
+        let state = AppState::open_with_peer_crypto(
+            &path,
+            Some(token.into()),
+            Some("node-local".into()),
+            Some(signer),
+            registry,
+        )
+        .unwrap();
+        let router = app(state);
+
+        for (service_name, capabilities, constraints) in [
+            (
+                "weather.forecast",
+                vec!["weather", "forecasting"],
+                serde_json::json!({"region":"global","runtime":{"gpu":true}}),
+            ),
+            (
+                "weather.basic",
+                vec!["weather"],
+                serde_json::json!({"region":"global","runtime":{"gpu":true}}),
+            ),
+            (
+                "weather.eu",
+                vec!["weather", "forecasting"],
+                serde_json::json!({"region":"eu","runtime":{"gpu":true}}),
+            ),
+        ] {
+            let (status, _) = send_bearer(
+                router.clone(),
+                "POST",
+                "/v1/admin/routes".into(),
+                token,
+                Some(serde_json::json!({
+                    "service_name": service_name,
+                    "endpoint": format!("https://{}.example.test/mcp", service_name.replace('.', "-")),
+                    "capabilities": capabilities,
+                    "constraints": constraints,
+                    "ttl_secs": 3600
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+        }
+
+        let (status, selected) = send(
+            router.clone(),
+            "POST",
+            "/v1/routes/discover/select".into(),
+            Some(serde_json::json!({
+                "query": {
+                    "capabilities": ["weather", "forecasting"],
+                    "constraints": {"region":"global","runtime":{"gpu":true}},
+                    "q": "forecast"
+                },
+                "limit": 10
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(selected["selection"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            selected["selection"][0]["route"]["record"]["service_name"],
+            "weather.forecast"
+        );
+        assert_eq!(
+            selected["selection"][0]["discovery_match"]["matched_capabilities"],
+            serde_json::json!(["weather", "forecasting"])
+        );
+        assert_eq!(
+            selected["selection"][0]["discovery_match"]["constraints_matched"],
+            true
+        );
+        assert_eq!(
+            selected["selection"][0]["discovery_match"]["matched_query_terms"],
+            serde_json::json!(["forecast"])
+        );
+        assert_eq!(selected["selection"][0]["provenance"], "LocalOrigin");
+        assert!(selected["selection"][0]["health"]["availability_basis_points"].is_null());
+        assert_eq!(selected["scanned_route_count"], 3);
+        assert_eq!(selected["scan_limit_reached"], false);
+
+        let (status, body) = send(
+            router,
+            "POST",
+            "/v1/routes/discover/select".into(),
+            Some(serde_json::json!({"query": {}, "limit": 10})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains("discovery query"));
+    }
+
+    #[tokio::test]
+    async fn federated_capability_discovery_requires_node_identity_signer_and_tls_roots() {
+        let directory = tempfile::tempdir().unwrap();
+        let request = serde_json::json!({
+            "query": {"capabilities":["weather"]},
+            "limit": 10
+        });
+
+        let no_identity = AppState::open(&directory.path().join("discovery-no-identity.sqlite3"))
+            .unwrap();
+        let (status, body) = send(
+            app(no_identity),
+            "POST",
+            "/v1/routes/discover/select/federated".into(),
+            Some(request.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body["error"].as_str().unwrap().contains("NODE_ID"));
+
+        let no_signer = AppState::open_with_identity(
+            &directory.path().join("discovery-no-signer.sqlite3"),
+            None,
+            Some("node-local".into()),
+        )
+        .unwrap();
+        let (status, body) = send(
+            app(no_signer),
+            "POST",
+            "/v1/routes/discover/select/federated".into(),
+            Some(request.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("NODE_PRIVATE_KEY_PATH")
+        );
+
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x94; 32]).unwrap();
+        let with_signer = AppState::open_with_peer_crypto(
+            &directory.path().join("discovery-no-tls-roots.sqlite3"),
+            None,
+            Some("node-local".into()),
+            Some(signer),
+            registry,
+        )
+        .unwrap();
+        let (status, body) = send(
+            app(with_signer),
+            "POST",
+            "/v1/routes/discover/select/federated".into(),
+            Some(request),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("PEER_TLS_TRUST_ROOTS_PATH")
+        );
+    }
+
+    #[tokio::test]
     async fn federated_route_selection_requires_node_identity_signer_and_tls_roots() {
         let directory = tempfile::tempdir().unwrap();
 
