@@ -63,7 +63,7 @@ impl FederatedResolveRequest {
         let request = Self {
             protocol_version: FEDERATED_DISCOVERY_PROTOCOL_VERSION,
             request_id: Uuid::new_v4(),
-            service_name: "__route_discovery_v1__".into(),
+            service_name: "__route_discovery_v2__".into(),
             discovery_query: Some(query),
             requester_id: requester_id.clone(),
             visited_nodes: vec![requester_id],
@@ -119,7 +119,7 @@ impl FederatedResolveRequest {
             if self.protocol_version != FEDERATED_DISCOVERY_PROTOCOL_VERSION {
                 return Err("unsupported federated discovery protocol version".into());
             }
-            if self.service_name != "__route_discovery_v1__" {
+            if self.service_name != "__route_discovery_v2__" {
                 return Err("discovery request service marker is invalid".into());
             }
             query.validate()?;
@@ -263,7 +263,7 @@ mod tests {
         ).unwrap();
         assert_eq!(request.discovery_query, Some(query));
         assert_eq!(request.protocol_version, FEDERATED_DISCOVERY_PROTOCOL_VERSION);
-        assert_eq!(request.service_name, "__route_discovery_v1__");
+        assert_eq!(request.service_name, "__route_discovery_v2__");
         request.validate_origin(1_000).unwrap();
 
         let mut invalid = request.clone();
