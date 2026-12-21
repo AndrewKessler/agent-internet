@@ -26,6 +26,7 @@ pub struct RouteDiscoveryQuery {
 pub struct RouteDiscoveryMatch {
     pub relevance_score: u32,
     pub matched_capabilities: Vec<String>,
+    pub constraints_matched: bool,
     pub matched_query_terms: Vec<String>,
 }
 
@@ -104,6 +105,7 @@ impl RouteDiscoveryQuery {
         if self.constraints.as_ref().is_some_and(|required| !constraint_subset_matches(required, constraints)) {
             return None;
         }
+        let constraints_matched = self.constraints.is_some();
 
         let matched_query_terms = if let Some(query) = &self.q {
             let searchable = format!("{} {}", service_name, capabilities.join(" "));
@@ -128,6 +130,7 @@ impl RouteDiscoveryQuery {
         Some(RouteDiscoveryMatch {
             relevance_score,
             matched_capabilities,
+            constraints_matched,
             matched_query_terms,
         })
     }
