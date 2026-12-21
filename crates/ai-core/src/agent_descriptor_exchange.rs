@@ -26,7 +26,10 @@ impl AgentDescriptorExchangeBatch {
         if self.descriptors.len() > MAX_AGENT_DESCRIPTORS_PER_BATCH {
             return Err("agent-descriptor batch exceeds the descriptor limit".into());
         }
-        if self.next_cursor.is_some_and(|offset| offset > MAX_AGENT_DESCRIPTOR_SYNC_OFFSET) {
+        if self
+            .next_cursor
+            .is_some_and(|offset| offset > MAX_AGENT_DESCRIPTOR_SYNC_OFFSET)
+        {
             return Err("agent-descriptor cursor exceeds the configured bound".into());
         }
 
@@ -67,7 +70,9 @@ impl AgentDescriptorExchangeAck {
             return Err("unsupported agent-descriptor exchange acknowledgement version".into());
         }
         if self.next_cursor.is_some_and(|offset| offset > MAX_AGENT_DESCRIPTOR_SYNC_OFFSET) {
-            return Err("agent-descriptor acknowledgement cursor exceeds the configured bound".into());
+            return Err(
+                "agent-descriptor acknowledgement cursor exceeds the configured bound".into(),
+            );
         }
         if self.rejected.len() > MAX_REJECTED_AGENT_DESCRIPTORS
             || self.accepted.saturating_add(self.rejected.len()) != batch_len
@@ -77,7 +82,9 @@ impl AgentDescriptorExchangeAck {
         let mut indices = HashSet::new();
         for item in &self.rejected {
             if item.index >= batch_len || !indices.insert(item.index) {
-                return Err("agent-descriptor acknowledgement contains an invalid rejection index".into());
+                return Err(
+                    "agent-descriptor acknowledgement contains an invalid rejection index".into(),
+                );
             }
             if item.reason.is_empty() || item.reason.len() > 256 {
                 return Err("agent-descriptor rejection reason must contain 1 to 256 bytes".into());
@@ -113,12 +120,9 @@ mod tests {
             expires_at: None,
         };
         let registry = crate::peer_crypto::PeerCryptoRegistry::with_ed25519();
-        let signer = crate::peer_crypto::PeerSigningKey::from_secret(
-            &registry,
-            "ed25519",
-            vec![0x39; 32],
-        )
-        .unwrap();
+        let signer =
+            crate::peer_crypto::PeerSigningKey::from_secret(&registry, "ed25519", vec![0x39; 32])
+                .unwrap();
         SignedAgentDescriptor::sign(descriptor, &signer).unwrap()
     }
 
@@ -178,8 +182,14 @@ mod tests {
 
         let duplicate = AgentDescriptorExchangeAck {
             rejected: vec![
-                RejectedAgentDescriptor { index: 0, reason: "invalid".into() },
-                RejectedAgentDescriptor { index: 0, reason: "invalid".into() },
+                RejectedAgentDescriptor {
+                    index: 0,
+                    reason: "invalid".into(),
+                },
+                RejectedAgentDescriptor {
+                    index: 0,
+                    reason: "invalid".into(),
+                },
             ],
             accepted: 0,
             ..ack
