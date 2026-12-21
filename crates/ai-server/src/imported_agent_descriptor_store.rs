@@ -359,10 +359,9 @@ mod tests {
     #[test]
     fn rejects_unapproved_peers_and_expired_or_invalid_descriptors() {
         let directory = tempfile::tempdir().unwrap();
-        let store = ImportedAgentDescriptorStore::open(
-            &directory.path().join("imported-agents.sqlite3"),
-        )
-        .unwrap();
+        let store =
+            ImportedAgentDescriptorStore::open(&directory.path().join("imported-agents.sqlite3"))
+                .unwrap();
         let registry = PeerCryptoRegistry::with_ed25519();
         let signed = signed_descriptor("agent:remote:3", Some(99));
         assert!(
@@ -416,10 +415,9 @@ mod tests {
     #[test]
     fn re_advertisement_cannot_change_the_agent_signing_identity() {
         let directory = tempfile::tempdir().unwrap();
-        let store = ImportedAgentDescriptorStore::open(
-            &directory.path().join("imported-agents.sqlite3"),
-        )
-        .unwrap();
+        let store =
+            ImportedAgentDescriptorStore::open(&directory.path().join("imported-agents.sqlite3"))
+                .unwrap();
         let registry = PeerCryptoRegistry::with_ed25519();
         let signed = signed_descriptor("agent:remote:4", None);
         let peer = advertiser("peer-a", PeerStatus::Approved, true);
