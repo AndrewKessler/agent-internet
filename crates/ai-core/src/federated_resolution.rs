@@ -1,4 +1,4 @@
-use crate::forwarding::SignedRouteEnvelope;
+use crate::{forwarding::SignedRouteEnvelope, route_discovery::RouteDiscoveryQuery};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -18,6 +18,8 @@ pub struct FederatedResolveRequest {
     pub protocol_version: u16,
     pub request_id: Uuid,
     pub service_name: String,
+    #[serde(default)]
+    pub discovery_query: Option<RouteDiscoveryQuery>,
     pub requester_id: String,
     pub visited_nodes: Vec<String>,
     pub remaining_hops: u8,
@@ -37,6 +39,31 @@ impl FederatedResolveRequest {
             protocol_version: FEDERATED_RESOLVE_PROTOCOL_VERSION,
             request_id: Uuid::new_v4(),
             service_name,
+            discovery_query: None,
+            requester_id: requester_id.clone(),
+            visited_nodes: vec![requester_id],
+            remaining_hops: MAX_FEDERATED_RESOLVE_HOPS,
+            created_at_ms: now_ms,
+            deadline_at_ms: now_ms.saturating_add(MAX_FEDERATED_RESOLVE_TTL_MS),
+            max_results: max_results.min(MAX_FEDERATED_RESOLVE_RESULTS) as u8,
+        };
+        request.validate_origin(now_ms)?;
+        Ok(request)
+    }
+
+    /// Construct a federated capability/constraint discovery request.
+    pub fn new_discovery(
+        query: RouteDiscoveryQuery,
+        requester_id: String,
+        now_ms: i64,
+        max_results: usize,
+    ) -> Result<Self, String> {
+        query.validate()?;
+        let request = Self {
+            protocol_version: FEDERATED_RESOLVE_PROTOCOL_VERSION,
+            request_id: Uuid::new_v4(),
+            service_name: "__route_discovery_v1__".into(),
+            discovery_query: Some(query),
             requester_id: requester_id.clone(),
             visited_nodes: vec![requester_id],
             remaining_hops: MAX_FEDERATED_RESOLVE_HOPS,
@@ -90,7 +117,12 @@ impl FederatedResolveRequest {
         if self.protocol_version != FEDERATED_RESOLVE_PROTOCOL_VERSION {
             return Err("unsupported federated resolve protocol version".into());
         }
-        if self.service_name.trim().is_empty() || self.service_name.len() > 253 {
+        if let Some(query) = &self.discovery_query {
+            if self.service_name != "__route_discovery_v1__" {
+                return Err("discovery request service marker is invalid".into());
+            }
+            query.validate()?;
+        } else if self.service_name.trim().is_empty() || self.service_name.len() > 253 {
             return Err("service name must contain 1 to 253 characters".into());
         }
         if self.requester_id.trim().is_empty() || self.requester_id.len() > 128 {
