@@ -3,13 +3,15 @@
 //! This adapter deliberately establishes route authenticity and admission
 //! provenance only. It does not claim that the service endpoint is healthy.
 
+use serde::Serialize;
+
 use ai_core::{
     forwarding::SignedRouteEnvelope,
     peer::{PeerRecord, PeerStatus},
     provider_selection::ProviderCandidate,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub enum RouteProvenance {
     LocalOrigin,
     ApprovedPeer {
