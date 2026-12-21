@@ -1312,14 +1312,6 @@ mod tests {
                 .is_err()
         );
     }
-}
-
-pub fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0)
-
     fn signed_agent_descriptor(
         registry: &PeerCryptoRegistry,
         agent_id: &str,
@@ -1419,3 +1411,13 @@ pub fn unix_now() -> i64 {
     }
 
 }
+
+pub fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+
+
+}
+
