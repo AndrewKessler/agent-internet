@@ -183,3 +183,8 @@ M6.6 adds a persistent, route-bound endpoint-health observation store. An operat
 ## M6.7 controlled endpoint probing
 
 M6.7 adds operator-triggered HTTPS probes for verified local route-cache entries through `POST /v1/admin/routes/probe`. Probing is disabled by default and requires the exact-host `ENDPOINT_PROBE_ALLOWED_HOSTS` allowlist. The probe rejects IP literals, credentials, non-HTTPS URLs, non-public DNS answers and redirects; pins the selected DNS result for the connection; validates TLS against public roots; and uses a five-second timeout. Only HTTP 2xx responses count as success. This increment is manually triggered and does not yet provide scheduled probing or protocol-specific health checks. See [M6 provider selection policy](docs/m6-provider-selection-policy.md).
+
+
+## M6.8 federated provider selection
+
+`GET /v1/routes/select/federated?service_name=weather.lookup&limit=20` performs an explicit federated lookup, including querying eligible active neighbours even when local route candidates already exist, then ranks the merged locally cached route set using verified provenance and fresh endpoint-health evidence. The response includes selection results and federation completeness metadata (`resolution_partial`, `neighbour_errors`, route count, responder and request ID). A partial result is useful but is not exhaustive. This endpoint requires node identity, signing key and peer TLS trust roots. The existing `/v1/routes/select` remains local-cache-only.
