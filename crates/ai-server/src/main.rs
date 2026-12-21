@@ -3189,4 +3189,98 @@ mod tests {
         assert_eq!(persisted["signature"], signed.signature);
     }
 
+
+    #[tokio::test]
+    async fn route_selection_returns_verified_local_route_with_unknown_health() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("route-selection.sqlite3");
+        let token = "route-selection-admin-token-with-more-than-32-characters";
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x91; 32]).unwrap();
+        let state = AppState::open_with_peer_crypto(
+            &path,
+            Some(token.into()),
+            Some("node-local".into()),
+            Some(signer),
+            registry,
+        ).unwrap();
+        let router = app(state);
+
+        let (status, _) = send_bearer(
+            router.clone(),
+            "POST",
+            "/v1/admin/routes".into(),
+            token,
+            Some(serde_json::json!({
+                "service_name": "weather.lookup",
+                "endpoint": "https://weather.example.test/mcp",
+                "capabilities": ["weather"],
+                "constraints": {"region": "global"},
+                "ttl_secs": 3600
+            })),
+        ).await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        let (status, selected) = send(
+            router,
+            "GET",
+            "/v1/routes/select?service_name=weather.lookup".into(),
+            None,
+        ).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(selected.as_array().unwrap().len(), 1);
+        assert_eq!(selected[0]["provenance"], "LocalOrigin");
+        assert_eq!(selected[0]["score"]["relevance"], 1000);
+        assert!(selected[0]["score"]["availability"].is_null());
+        assert!(selected[0]["health"]["availability_basis_points"].is_null());
+        assert_eq!(selected[0]["health"]["sample_count"], 0);
+    }
+
+    #[tokio::test]
+    async fn federated_route_selection_requires_node_identity_signer_and_tls_roots() {
+        let directory = tempfile::tempdir().unwrap();
+
+        let no_identity = AppState::open(&directory.path().join("no-identity.sqlite3")).unwrap();
+        let (status, body) = send(
+            app(no_identity),
+            "GET",
+            "/v1/routes/select/federated?service_name=weather.lookup".into(),
+            None,
+        ).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body["error"].as_str().unwrap().contains("NODE_ID"));
+
+        let no_signer = AppState::open_with_identity(
+            &directory.path().join("no-signer.sqlite3"),
+            None,
+            Some("node-local".into()),
+        ).unwrap();
+        let (status, body) = send(
+            app(no_signer),
+            "GET",
+            "/v1/routes/select/federated?service_name=weather.lookup".into(),
+            None,
+        ).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body["error"].as_str().unwrap().contains("NODE_PRIVATE_KEY_PATH"));
+
+        let registry = PeerCryptoRegistry::with_ed25519();
+        let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x92; 32]).unwrap();
+        let with_signer = AppState::open_with_peer_crypto(
+            &directory.path().join("no-tls-roots.sqlite3"),
+            None,
+            Some("node-local".into()),
+            Some(signer),
+            registry,
+        ).unwrap();
+        let (status, body) = send(
+            app(with_signer),
+            "GET",
+            "/v1/routes/select/federated?service_name=weather.lookup".into(),
+            None,
+        ).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body["error"].as_str().unwrap().contains("PEER_TLS_TRUST_ROOTS_PATH"));
+    }
+
 }
