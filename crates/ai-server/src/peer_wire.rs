@@ -31,7 +31,8 @@ pub enum PeerWireMessage {
     AgentFederatedSearchRequest(AgentFederatedSearchRequest),
     AgentFederatedSearchResponse(AgentFederatedSearchResponse),
     JoinVerificationChallenge(JoinVerificationChallenge),
-    JoinVerificationResponse(JoinVerificationProof),}
+    JoinVerificationResponse(JoinVerificationProof),
+}
 
 #[cfg(test)]
 mod tests {
@@ -148,14 +149,13 @@ mod tests {
         let value = serde_json::to_value(request).unwrap();
         assert_eq!(value["message_type"], "agent_federated_search_request");
 
-        let response = PeerWireMessage::AgentFederatedSearchResponse(AgentFederatedSearchResponse {
-            protocol_version: crate::route_exchange::AGENT_FEDERATED_SEARCH_PROTOCOL_VERSION,
-            descriptors: Vec::new(),
-            truncated: false,
-        });
+        let response =
+            PeerWireMessage::AgentFederatedSearchResponse(AgentFederatedSearchResponse {
+                protocol_version: crate::route_exchange::AGENT_FEDERATED_SEARCH_PROTOCOL_VERSION,
+                descriptors: Vec::new(),
+                truncated: false,
+            });
         let value = serde_json::to_value(response).unwrap();
         assert_eq!(value["message_type"], "agent_federated_search_response");
     }
-
-
 }

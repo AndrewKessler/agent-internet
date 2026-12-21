@@ -20,11 +20,11 @@ use crate::{
 };
 use ai_core::{
     agent_descriptor::SignedAgentDescriptor,
-    agent_discovery::{AgentDiscoveryQuery, score_descriptor},
     agent_descriptor_exchange::{
         AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION, AgentDescriptorExchangeAck,
         AgentDescriptorExchangeBatch, MAX_AGENT_DESCRIPTORS_PER_BATCH,
     },
+    agent_discovery::{AgentDiscoveryQuery, score_descriptor},
     forwarding::SignedRouteEnvelope,
     peer::{PeerRecord, PeerStatus},
     peer_crypto::{PeerCryptoRegistry, PeerSigningKey},
@@ -50,7 +50,6 @@ pub const MAX_ROUTE_SYNC_OFFSET: usize = 10_000;
 pub const MAX_CONCURRENT_INBOUND_PEERS: usize = 8;
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 60;
 
-
 pub const AGENT_FEDERATED_SEARCH_PROTOCOL_VERSION: u16 = 1;
 pub const MAX_AGENT_FEDERATED_SEARCH_RESULTS: usize = 100;
 
@@ -69,8 +68,18 @@ impl AgentFederatedSearchRequest {
         if !(1..=MAX_AGENT_FEDERATED_SEARCH_RESULTS).contains(&self.limit) {
             return Err("federated agent-search limit must be between 1 and 100".into());
         }
-        let capability = self.query.capability.as_deref().map(str::trim).filter(|v| !v.is_empty());
-        let text = self.query.text.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        let capability = self
+            .query
+            .capability
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let text = self
+            .query
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
         if capability.is_none() && text.is_none() {
             return Err("agent-search query must include a capability or text query".into());
         }
@@ -106,7 +115,9 @@ impl AgentFederatedSearchResponse {
         for signed in &self.descriptors {
             signed.descriptor.validate()?;
             if !ids.insert(&signed.descriptor.agent_id) {
-                return Err("federated agent-search response contains duplicate agent identities".into());
+                return Err(
+                    "federated agent-search response contains duplicate agent identities".into(),
+                );
             }
         }
         let encoded = serde_json::to_vec(self).map_err(|error| error.to_string())?;
@@ -637,14 +648,22 @@ where
                 .get(channel.peer_id())?
                 .ok_or_else(|| "federated search peer is no longer configured".to_string())?;
             if peer.status != PeerStatus::Approved || !peer.permissions.export_agent_descriptors {
-                return Err("authenticated peer is not approved to search exported agent descriptors".into());
+                return Err(
+                    "authenticated peer is not approved to search exported agent descriptors"
+                        .into(),
+                );
             }
             let mut scored = Vec::new();
             for signed in agent_descriptor_store.list_descriptors()? {
-                if signed.descriptor.expires_at.is_some_and(|expiry| expiry <= unix_now().max(0) as u64) {
+                if signed
+                    .descriptor
+                    .expires_at
+                    .is_some_and(|expiry| expiry <= unix_now().max(0) as u64)
+                {
                     continue;
                 }
-                let Some(binding) = agent_descriptor_store.identity(&signed.descriptor.agent_id)? else {
+                let Some(binding) = agent_descriptor_store.identity(&signed.descriptor.agent_id)?
+                else {
                     continue;
                 };
                 if binding.signature_algorithm != signed.signature_algorithm
@@ -675,7 +694,10 @@ where
                 > crate::peer_transport::MAX_PEER_EXCHANGE_FRAME_BYTES
             {
                 if response.descriptors.pop().is_none() {
-                    return Err("federated agent-search response cannot fit within the peer frame limit".into());
+                    return Err(
+                        "federated agent-search response cannot fit within the peer frame limit"
+                            .into(),
+                    );
                 }
                 response.truncated = true;
             }
@@ -756,10 +778,14 @@ pub async fn sync_with_peer(
             return Err("received an agent-descriptor response while awaiting route sync".into());
         }
         PeerWireMessage::AgentFederatedSearchRequest(_) => {
-            return Err("received a federated agent-search request while awaiting route sync".into());
+            return Err(
+                "received a federated agent-search request while awaiting route sync".into(),
+            );
         }
         PeerWireMessage::AgentFederatedSearchResponse(_) => {
-            return Err("received a federated agent-search response while awaiting route sync".into());
+            return Err(
+                "received a federated agent-search response while awaiting route sync".into(),
+            );
         }
         PeerWireMessage::JoinVerificationChallenge(_) => {
             return Err("received a join-verification challenge while awaiting route sync".into());
