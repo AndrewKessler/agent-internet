@@ -266,11 +266,15 @@ mod tests {
         assert_eq!(request.service_name, "__route_discovery_v1__");
         request.validate_origin(1_000).unwrap();
 
-        let mut invalid = request;
+        let mut invalid = request.clone();
         invalid.discovery_query.as_mut().unwrap().capabilities.clear();
         invalid.discovery_query.as_mut().unwrap().constraints = None;
         invalid.discovery_query.as_mut().unwrap().q = None;
         assert!(invalid.validate_origin(1_000).is_err());
+
+        let mut unsupported = request;
+        unsupported.protocol_version = FEDERATED_RESOLVE_PROTOCOL_VERSION;
+        assert!(unsupported.validate_origin(1_000).is_err());
     }
 
     #[test]
