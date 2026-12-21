@@ -1418,7 +1418,6 @@ mod tests {
         assert_eq!(batch.descriptors, vec![signed]);
         assert_eq!(batch.next_cursor, None);
     }
-
 }
 
 pub fn unix_now() -> i64 {
@@ -1426,7 +1425,5 @@ pub fn unix_now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0)
-
-
 }
 
