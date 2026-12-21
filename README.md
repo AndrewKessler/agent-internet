@@ -2,7 +2,7 @@
 
 Agent Internet is a discovery and routing layer for autonomous agents and MCP services.
 
-## Current milestone: M6.3 evidence-aware provider selection
+## Current milestone: M6.4 explicit endpoint-availability evidence
 
 The M1 signed registry foundation has been deployed to the Contabo Ubuntu VPS at:
 
@@ -148,9 +148,9 @@ M3.1 implemented TLS 1.3 with hybrid-only X25519MLKEM768 key exchange and export
 Semantic search, Lineage notarisation, payments, and full BGP interoperability remain outside M3.
 
 
-## M6.3 evidence-aware provider selection
+## M6.4 explicit endpoint-availability evidence
 
-M6.2 introduced deterministic multi-signal provider ranking. M6.3 clarifies optional commercial evidence: a missing price is not treated as zero or used to penalize ordinary free/unpriced discovery. When price is optional, its weight is removed and the remaining evidence dimensions are renormalized; callers can require quotes when comparing commercial offers. Relative prices are computed only across candidates that pass hard eligibility filters. This remains a core policy increment, not a claim that all live evidence adapters or a public marketplace endpoint are complete. See [M6 provider selection policy](docs/m6-provider-selection-policy.md).
+M6.4 makes endpoint availability explicitly optional. When no independent endpoint-health measurement exists, availability is represented as unknown, not zero; its score weight is omitted when no minimum is required. A positive availability threshold excludes unmeasured endpoints. Authenticated peer/neighbour liveness is not treated as service endpoint uptime. M6.4 updates the core evidence model and scoring policy; it does not claim that endpoint probes or a public end-to-end provider-selection endpoint are implemented. See [M6 provider selection policy](docs/m6-provider-selection-policy.md).
 
 ## M6.1 ranked agent discovery
 
