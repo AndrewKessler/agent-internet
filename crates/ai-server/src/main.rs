@@ -1466,9 +1466,9 @@ async fn record_endpoint_health_observation(
     ).map(Json).map_err(internal_error)
 }
 
-/// Rank locally cached routes using verified route provenance. Endpoint
-/// availability and price remain unknown until independent evidence adapters
-/// are implemented.
+/// Rank locally cached routes using verified provenance and any fresh,
+/// route-bound endpoint-health observations. Price remains unknown until a
+/// comparable quote evidence adapter is implemented.
 async fn select_routes(
     State(state): State<AppState>,
     Query(query): Query<RouteSelectionQuery>,
