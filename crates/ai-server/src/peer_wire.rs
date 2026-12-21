@@ -92,7 +92,8 @@ mod tests {
         );
 
         let response = PeerWireMessage::AgentDescriptorSyncResponse(AgentDescriptorExchangeAck {
-            protocol_version: ai_core::agent_descriptor_exchange::AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION,
+            protocol_version:
+                ai_core::agent_descriptor_exchange::AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION,
             next_cursor: None,
             accepted: 0,
             rejected: Vec::new(),
