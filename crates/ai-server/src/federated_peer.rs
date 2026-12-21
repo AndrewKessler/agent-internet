@@ -87,6 +87,38 @@ pub async fn resolve_from_origin(
     }
 }
 
+/// Execute a capability/constraint discovery query across active peers.
+pub async fn resolve_discovery_from_origin(
+    query: ai_core::route_discovery::RouteDiscoveryQuery,
+    max_results: usize,
+    local_peer_id: &str,
+    local_signer: Arc<PeerSigningKey>,
+    peer_store: Arc<PeerStore>,
+    route_store: Arc<RouteStore>,
+    neighbour_store: Arc<NeighbourStore>,
+    sessions: Arc<PeerSessions>,
+    crypto_registry: Arc<PeerCryptoRegistry>,
+    client_config: Arc<ClientConfig>,
+    coordinator: Arc<FederatedResolveCoordinator>,
+) -> Result<FederatedResolveResponse, String> {
+    let request = FederatedResolveRequest::new_discovery(
+        query, local_peer_id.to_string(), unix_now_ms(), max_results,
+    )?;
+    match coordinator.begin(request.clone(), unix_now_ms()).map_err(coordinator_error)? {
+        BeginResult::Cached(response) => Ok((*response).clone()),
+        BeginResult::Waiter(waiter) => waiter.wait().await
+            .map(|response| (*response).clone()).map_err(wait_error),
+        BeginResult::Leader(lease) => {
+            let response = resolve_origin_leader(
+                &request, true, local_peer_id, local_signer, peer_store, route_store,
+                neighbour_store, sessions, crypto_registry, client_config,
+            ).await?;
+            lease.complete(response.clone(), unix_now_ms()).map_err(coordinator_error)?;
+            Ok(response)
+        }
+    }
+}
+
 async fn resolve_origin_leader(
     request: &FederatedResolveRequest,
     query_neighbours: bool,
@@ -99,8 +131,8 @@ async fn resolve_origin_leader(
     crypto_registry: Arc<PeerCryptoRegistry>,
     client_config: Arc<ClientConfig>,
 ) -> Result<FederatedResolveResponse, String> {
-    let mut routes = route_store.candidate_envelopes(&request.service_name, unix_now_secs())?;
-    let mut partial = false;
+    let (mut routes, scan_limited) = candidate_routes_for_request(&route_store, request, unix_now_secs())?;
+    let mut partial = scan_limited;
     let mut neighbour_errors = Vec::new();
 
     if routes.is_empty() || query_neighbours {
@@ -219,7 +251,9 @@ async fn resolve_origin_leader(
             }
         }
 
-        routes = route_store.candidate_envelopes(&request.service_name, unix_now_secs())?;
+        let (updated_routes, scan_limited) = candidate_routes_for_request(&route_store, request, unix_now_secs())?;
+        routes = updated_routes;
+        partial |= scan_limited;
     }
 
     routes.sort_by(|left, right| {
@@ -404,13 +438,13 @@ async fn execute_request(
     let mut neighbour_errors = Vec::new();
 
     // A route learned from the requester is not reflected straight back to it.
-    let local_candidates = route_store
-        .candidate_envelopes(&request.service_name, now_secs)?
-        .into_iter()
-        .filter(|route| route.immediate_advertiser().0 != upstream_peer_id)
-        .collect::<Vec<_>>();
+    let (mut local_candidates, scan_limited) =
+        candidate_routes_for_request(&route_store, request, now_secs)?;
+    local_candidates.retain(|route| route.immediate_advertiser().0 != upstream_peer_id);
+    partial |= scan_limited;
 
-    if local_candidates.is_empty() && forwarded.remaining_hops > 0 {
+    if (local_candidates.is_empty() || request.discovery_query.is_some())
+        && forwarded.remaining_hops > 0 {
         if let Some(client_config) = client_config {
             let configured_peers = peer_store.list()?;
             neighbour_store.refresh(&configured_peers, local_peer_id, unix_now_secs())?;
@@ -526,11 +560,10 @@ async fn execute_request(
         }
     }
 
-    let mut routes = if local_candidates.is_empty() {
-        route_store.candidate_envelopes(&request.service_name, unix_now_secs())?
-    } else {
-        local_candidates
-    };
+    let (mut routes, scan_limited) =
+        candidate_routes_for_request(&route_store, request, unix_now_secs())?;
+    routes.retain(|route| route.immediate_advertiser().0 != upstream_peer_id);
+    partial |= scan_limited;
     routes.sort_by(|left, right| {
         left.announcement
             .announcement
@@ -586,6 +619,27 @@ async fn execute_request(
     };
     enforce_response_frame_limit(&mut response)?;
     Ok(response)
+}
+
+
+/// Fetch a bounded route set and apply the carried query on the evaluating node.
+fn candidate_routes_for_request(
+    route_store: &RouteStore,
+    request: &FederatedResolveRequest,
+    now: i64,
+) -> Result<(Vec<ai_core::forwarding::SignedRouteEnvelope>, bool), String> {
+    if let Some(query) = &request.discovery_query {
+        const MAX_DISCOVERY_SCAN: usize = 1_000;
+        let routes = route_store.all_candidate_envelopes(now, MAX_DISCOVERY_SCAN)?;
+        let scan_limited = routes.len() == MAX_DISCOVERY_SCAN;
+        let matched = routes.into_iter().filter(|envelope| {
+            let route = &envelope.announcement.announcement;
+            query.match_route(&route.service_name, &route.capabilities, &route.constraints).is_some()
+        }).collect();
+        Ok((matched, scan_limited))
+    } else {
+        Ok((route_store.candidate_envelopes(&request.service_name, now)?, false))
+    }
 }
 
 async fn query_neighbour(
