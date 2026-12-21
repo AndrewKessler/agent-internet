@@ -262,6 +262,7 @@ mod tests {
             query.clone(), "node-a".into(), 1_000, 10,
         ).unwrap();
         assert_eq!(request.discovery_query, Some(query));
+        assert_eq!(request.protocol_version, FEDERATED_DISCOVERY_PROTOCOL_VERSION);
         assert_eq!(request.service_name, "__route_discovery_v1__");
         request.validate_origin(1_000).unwrap();
 
