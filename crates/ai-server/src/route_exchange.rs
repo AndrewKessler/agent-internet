@@ -466,7 +466,6 @@ pub async fn handle_inbound_route_exchange<T>(
     peer_store: Arc<PeerStore>,
     route_store: Arc<RouteStore>,
     membership_store: Arc<MembershipStore>,
-    agent_descriptor_store: Arc<AgentDescriptorStore>,
     imported_agent_descriptor_store: Arc<ImportedAgentDescriptorStore>,
     crypto_registry: Arc<PeerCryptoRegistry>,
     local_peer_id: &str,
@@ -651,7 +650,6 @@ pub async fn run_peer_listener(
     sessions: Arc<PeerSessions>,
     client_config: Option<Arc<rustls::ClientConfig>>,
     coordinator: Arc<crate::federated_resolution::FederatedResolveCoordinator>,
-    agent_descriptor_store: Arc<AgentDescriptorStore>,
     imported_agent_descriptor_store: Arc<ImportedAgentDescriptorStore>,
 ) -> Result<(), String> {
     let listener = TcpListener::bind(bind_address)
@@ -680,7 +678,6 @@ pub async fn run_peer_listener(
         let sessions = sessions.clone();
         let client_config = client_config.clone();
         let coordinator = coordinator.clone();
-        let agent_descriptor_store = agent_descriptor_store.clone();
         let imported_agent_descriptor_store = imported_agent_descriptor_store.clone();
         tokio::spawn(async move {
             let _permit = permit;
@@ -743,7 +740,6 @@ pub async fn run_peer_listener(
                         peer_store,
                         route_store,
                         membership_store,
-                        agent_descriptor_store,
                         imported_agent_descriptor_store,
                         crypto_registry,
                         &local_peer_id,
@@ -1394,7 +1390,6 @@ pub fn unix_now() -> i64 {
         let directory = tempdir().unwrap();
         let database = directory.path().join("descriptor-export.sqlite3");
         let registry = PeerCryptoRegistry::with_ed25519();
-        let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x62; 32]).unwrap();
         let store = AgentDescriptorStore::open(&database).unwrap();
         let signed = signed_agent_descriptor(&registry, "agent:local:export");
         store
@@ -1421,7 +1416,6 @@ pub fn unix_now() -> i64 {
             build_agent_descriptor_export_batch(&peer, &store, 1_900_000_000, None).unwrap();
         assert_eq!(batch.descriptors, vec![signed]);
         assert_eq!(batch.next_cursor, None);
-        assert_eq!(signer.algorithm(), "ed25519");
     }
 
 }
