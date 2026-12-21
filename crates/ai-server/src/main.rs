@@ -4,6 +4,7 @@ mod endpoint_health_store;
 mod endpoint_probe;
 mod federated_peer;
 mod federated_resolution;
+mod imported_agent_descriptor_store;
 mod join_verification;
 mod membership_store;
 mod neighbour_store;
@@ -60,6 +61,7 @@ struct AppState {
     peer_audit_store: Arc<peer_audit_store::PeerAuditStore>,
     observability_store: Arc<network_observability::NetworkObservabilityStore>,
     agent_descriptor_store: Arc<agent_descriptor_store::AgentDescriptorStore>,
+    imported_agent_descriptor_store: Arc<imported_agent_descriptor_store::ImportedAgentDescriptorStore>,
     endpoint_health_store: Arc<endpoint_health_store::EndpointHealthStore>,
     federated_coordinator: Arc<federated_resolution::FederatedResolveCoordinator>,
     peer_client_config: Option<Arc<rustls::ClientConfig>>,
@@ -126,6 +128,8 @@ impl AppState {
         let peer_audit_store = peer_audit_store::PeerAuditStore::open(path)?;
         let observability_store = network_observability::NetworkObservabilityStore::open(path)?;
         let agent_descriptor_store = agent_descriptor_store::AgentDescriptorStore::open(path)?;
+        let imported_agent_descriptor_store =
+            imported_agent_descriptor_store::ImportedAgentDescriptorStore::open(path)?;
         let endpoint_health_store = endpoint_health_store::EndpointHealthStore::open(path)?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
@@ -136,6 +140,7 @@ impl AppState {
             peer_audit_store: Arc::new(peer_audit_store),
             observability_store: Arc::new(observability_store),
             agent_descriptor_store: Arc::new(agent_descriptor_store),
+            imported_agent_descriptor_store: Arc::new(imported_agent_descriptor_store),
             endpoint_health_store: Arc::new(endpoint_health_store),
             federated_coordinator: Arc::new(
                 federated_resolution::FederatedResolveCoordinator::new(),
