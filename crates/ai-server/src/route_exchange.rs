@@ -1426,4 +1426,3 @@ pub fn unix_now() -> i64 {
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0)
 }
-
