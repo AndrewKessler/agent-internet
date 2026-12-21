@@ -1,4 +1,5 @@
 pub mod agent_descriptor;
+pub mod agent_descriptor_exchange;
 pub mod agent_discovery;
 pub mod federated_resolution;
 pub mod forwarding;
