@@ -93,3 +93,12 @@ Outbound probing is disabled unless `ENDPOINT_PROBE_ALLOWED_HOSTS` is configured
 The probe result is recorded against the signed route's exact route ID, origin ID and endpoint. A failed network/TLS/HTTP probe records a failed observation; a policy rejection does not create a health sample. The existing minimum observation count, ten-second sample interval, 24-hour window and five-minute freshness limit continue to apply.
 
 This is a controlled first probe implementation, not a general-purpose URL fetcher. The hostname allowlist is an operator security boundary and should contain only service hosts the node is explicitly permitted to contact. The probe sends an HTTP GET to the route's advertised path; services that do not support GET health checks will need a future configurable health-check method/path or protocol-specific probe adapter. Scheduled background probing and per-host concurrency controls are not included in this increment.
+
+
+## M6.8 federated provider selection
+
+M6.8 adds `GET /v1/routes/select/federated?service_name=...&limit=...`. Unlike the local-cache-only `/v1/routes/select`, this endpoint explicitly performs a federated lookup before ranking. It queries eligible active neighbours even when the local cache already contains candidates, merges newly received signed route envelopes into the local route store under the existing authenticated import checks, then applies the same provenance verification, current advertiser approval/import-permission checks, route-bound health evidence and deterministic provider ranking.
+
+The response contains the ranked selection plus federated resolution metadata: resolved route count, partial-result status, neighbour errors, responder identity and request ID. A partial resolution can still return eligible providers; clients must inspect `resolution_partial` and `neighbour_errors` rather than treating an incomplete result as exhaustive. The endpoint requires `NODE_ID`, `NODE_PRIVATE_KEY_PATH` and `PEER_TLS_TRUST_ROOTS_PATH`. The existing `/v1/routes/select` remains local-cache-only, and the existing `/v1/routes/resolve/federated` retains its cache-first behavior.
+
+Selection still ranks only routes that pass current provenance and admission checks. Unknown or stale endpoint health remains unknown and is not treated as zero availability. Price remains unmeasured and neutral. Neighbour liveness is used only to decide which peers can be queried; it is not used as a provider endpoint-health score.
