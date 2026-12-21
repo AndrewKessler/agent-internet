@@ -85,7 +85,7 @@ pub fn candidate_from_route(
     Ok(Some(RouteProviderEvidence {
         candidate: ProviderCandidate {
             // Route IDs distinguish multiple routes announced by one origin.
-            provider_id: route.route_id.to_string(),
+            provider_id: format!("{}:{}", route.origin_id, route.route_id),
             relevance_score: 1_000,
             // This is authenticated provenance, not service reputation.
             trust_score: 1_000,
