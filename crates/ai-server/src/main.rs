@@ -19,6 +19,7 @@ use ai_core::HealthResponse;
 use ai_core::agent_descriptor::SignedAgentDescriptor;
 use ai_core::agent_discovery::{AgentDiscoveryQuery, score_descriptor};
 use ai_core::peer_crypto::{PeerCryptoRegistry, PeerSigningKey};
+use ai_core::provider_selection::{ProviderScoreBreakdown, ProviderSelectionPolicy, rank_providers};
 use ai_core::registry::{
     RegistryEntry, Revocation, ServiceRecord, SignedRevocation, SignedServiceRecord,
 };
@@ -1388,6 +1389,81 @@ async fn resolve_routes(
         .map_err(internal_error)
 }
 
+#[derive(Debug, Deserialize)]
+struct RouteSelectionQuery {
+    service_name: String,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+struct RouteSelectionResult {
+    route: SignedRouteAnnouncement,
+    provenance: route_evidence::RouteProvenance,
+    score: ProviderScoreBreakdown,
+}
+
+/// Rank locally cached routes using verified route provenance. Endpoint
+/// availability and price remain unknown until independent evidence adapters
+/// are implemented.
+async fn select_routes(
+    State(state): State<AppState>,
+    Query(query): Query<RouteSelectionQuery>,
+) -> Result<Json<Vec<RouteSelectionResult>>, (StatusCode, Json<ErrorResponse>)> {
+    if query.service_name.trim().is_empty() || query.service_name.len() > 253 {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "service_name must contain 1 to 253 characters",
+        ));
+    }
+    let limit = query.limit.unwrap_or(20);
+    if !(1..=100).contains(&limit) {
+        return Err(error(StatusCode::BAD_REQUEST, "limit must be between 1 and 100"));
+    }
+
+    let timestamp = now();
+    let envelopes = state
+        .route_store
+        .candidate_envelopes(&query.service_name, timestamp)
+        .map_err(internal_error)?;
+    let mut evidence = Vec::new();
+    for envelope in envelopes {
+        let (advertiser_id, _, _) = envelope.immediate_advertiser();
+        let peer = state.peer_store.get(advertiser_id).map_err(internal_error)?;
+        if let Some(item) = route_evidence::candidate_from_route(
+            &envelope,
+            state.node_id.as_deref(),
+            peer.as_ref(),
+            &query.service_name,
+            timestamp,
+        )
+        .map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?
+        {
+            evidence.push((item, envelope.announcement));
+        }
+    }
+
+    let candidates: Vec<_> = evidence
+        .iter()
+        .map(|(item, _)| item.candidate.clone())
+        .collect();
+    let ranked = rank_providers(&candidates, &ProviderSelectionPolicy::default())
+        .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
+    let mut results = Vec::with_capacity(ranked.len().min(limit));
+    for ranked_item in ranked.into_iter().take(limit) {
+        if let Some((item, route)) = evidence
+            .iter()
+            .find(|(item, _)| item.candidate.provider_id == ranked_item.provider_id)
+        {
+            results.push(RouteSelectionResult {
+                route: route.clone(),
+                provenance: item.provenance.clone(),
+                score: ranked_item.score,
+            });
+        }
+    }
+    Ok(Json(results))
+}
+
 async fn resolve_routes_federated(
     State(state): State<AppState>,
     Query(query): Query<RouteResolveQuery>,
@@ -1570,6 +1646,7 @@ fn app(state: AppState) -> Router {
         .route("/v1/agents/search", get(search_agents))
         .route("/v1/admin/agents/identities", post(register_agent_identity))
         .route("/v1/routes/resolve", get(resolve_routes))
+        .route("/v1/routes/select", get(select_routes))
         .route(
             "/v1/routes/resolve/federated",
             get(resolve_routes_federated),
