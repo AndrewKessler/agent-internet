@@ -6,7 +6,10 @@ use crate::{
     route_exchange::{RouteExchangeAck, RouteExchangeBatch},
 };
 
-use ai_core::federated_resolution::{FederatedResolveRequest, FederatedResolveResponse};
+use ai_core::{
+    agent_descriptor_exchange::{AgentDescriptorExchangeAck, AgentDescriptorExchangeBatch},
+    federated_resolution::{FederatedResolveRequest, FederatedResolveResponse},
+};
 use serde::{Deserialize, Serialize};
 
 /// The outer discriminator prevents a peer from interpreting one protocol
@@ -20,6 +23,8 @@ pub enum PeerWireMessage {
     FederatedResolveResponse(FederatedResolveResponse),
     MembershipGossipRequest(MembershipGossipRequest),
     MembershipGossipResponse(MembershipGossipAck),
+    AgentDescriptorSyncRequest(AgentDescriptorExchangeBatch),
+    AgentDescriptorSyncResponse(AgentDescriptorExchangeAck),
     JoinVerificationChallenge(JoinVerificationChallenge),
     JoinVerificationResponse(JoinVerificationProof),
 }
@@ -69,6 +74,30 @@ mod tests {
         });
         let value = serde_json::to_value(response).unwrap();
         assert_eq!(value["message_type"], "membership_gossip_response");
+    }
+
+    #[test]
+    fn agent_descriptor_exchange_messages_have_explicit_discriminators() {
+        let request = PeerWireMessage::AgentDescriptorSyncRequest(AgentDescriptorExchangeBatch {
+            protocol_version: ai_core::agent_descriptor_exchange::AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION,
+            descriptors: Vec::new(),
+            next_cursor: None,
+        });
+        let value = serde_json::to_value(request).unwrap();
+        assert_eq!(value["message_type"], "agent_descriptor_sync_request");
+        assert_eq!(
+            value["payload"]["protocol_version"],
+            ai_core::agent_descriptor_exchange::AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION
+        );
+
+        let response = PeerWireMessage::AgentDescriptorSyncResponse(AgentDescriptorExchangeAck {
+            protocol_version: ai_core::agent_descriptor_exchange::AGENT_DESCRIPTOR_EXCHANGE_PROTOCOL_VERSION,
+            next_cursor: None,
+            accepted: 0,
+            rejected: Vec::new(),
+        });
+        let value = serde_json::to_value(response).unwrap();
+        assert_eq!(value["message_type"], "agent_descriptor_sync_response");
     }
 
     #[test]
