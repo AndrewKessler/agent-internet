@@ -168,7 +168,6 @@ fn tokenize(value: &str) -> Vec<String> {
             !character.is_ascii_alphanumeric()
                 && character != '_'
                 && character != '-'
-                && character != '.'
         })
         .filter(|term| !term.is_empty())
         .map(str::to_ascii_lowercase)
@@ -326,6 +325,19 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn text_query_matches_terms_in_dotted_service_names() {
+        let query = RouteDiscoveryQuery {
+            q: Some("forecast".into()),
+            ..RouteDiscoveryQuery::default()
+        };
+        let matched = query
+            .match_route("weather.forecast", &[], &json!({}))
+            .unwrap();
+        assert_eq!(matched.matched_query_terms, vec!["forecast"]);
+        assert_eq!(matched.relevance_score, 1_000);
     }
 
     #[test]
