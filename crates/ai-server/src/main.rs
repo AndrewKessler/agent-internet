@@ -1,5 +1,6 @@
 mod agent_descriptor_store;
 mod endpoint_health_store;
+mod endpoint_probe;
 mod bootstrap;
 mod federated_peer;
 mod federated_resolution;
@@ -1469,6 +1470,67 @@ async fn record_endpoint_health_observation(
 /// Rank locally cached routes using verified provenance and any fresh,
 /// route-bound endpoint-health observations. Price remains unknown until a
 /// comparable quote evidence adapter is implemented.
+
+async fn probe_route_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<EndpointHealthObservationRequest>,
+) -> Result<Json<endpoint_health_store::EndpointHealthSummary>, (StatusCode, Json<ErrorResponse>)> {
+    authorize_operator(&state, &headers)?;
+    if request.service_name.trim().is_empty() || request.service_name.len() > 253 {
+        return Err(error(StatusCode::BAD_REQUEST, "service_name must contain 1 to 253 characters"));
+    }
+    let route_id = Uuid::parse_str(&request.route_id)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "route_id must be a UUID"))?;
+    let timestamp = now();
+    let envelopes = state.route_store
+        .candidate_envelopes(&request.service_name, timestamp)
+        .map_err(internal_error)?;
+    let envelope = envelopes.into_iter().find(|envelope| {
+        envelope.announcement.announcement.route_id == route_id
+            && envelope.announcement.announcement.origin_id == request.origin_id
+    }).ok_or_else(|| error(StatusCode::NOT_FOUND, "active route not found"))?;
+    let (advertiser_id, _, _) = envelope.immediate_advertiser();
+    let peer = state.peer_store.get(advertiser_id).map_err(internal_error)?;
+    route_evidence::candidate_from_route(
+        &envelope,
+        state.node_id.as_deref(),
+        peer.as_ref(),
+        &request.service_name,
+        timestamp,
+    ).map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?
+      .ok_or_else(|| error(StatusCode::FORBIDDEN, "route provenance is not eligible for probing"))?;
+
+    let allowed_hosts: std::collections::HashSet<String> = env::var("ENDPOINT_PROBE_ALLOWED_HOSTS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|host| host.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|host| !host.is_empty())
+        .collect();
+    if allowed_hosts.is_empty() {
+        return Err(error(StatusCode::SERVICE_UNAVAILABLE, "endpoint probing is disabled; configure ENDPOINT_PROBE_ALLOWED_HOSTS"));
+    }
+
+    let route = &envelope.announcement.announcement;
+    let latency_ms = endpoint_probe::probe_endpoint(&route.endpoint, &allowed_hosts)
+        .await
+        .map_err(|message| error(StatusCode::FORBIDDEN, message))?;
+    state.endpoint_health_store.record(&endpoint_health_store::EndpointHealthObservation {
+        route_id: route.route_id.to_string(),
+        origin_id: route.origin_id.clone(),
+        endpoint: route.endpoint.clone(),
+        observed_at: now(),
+        success: latency_ms.is_some(),
+        latency_ms,
+    }).map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    state.endpoint_health_store.summary(
+        &route.route_id.to_string(),
+        &route.origin_id,
+        &route.endpoint,
+        now(),
+    ).map(Json).map_err(internal_error)
+}
+
 async fn select_routes(
     State(state): State<AppState>,
     Query(query): Query<RouteSelectionQuery>,
@@ -1721,6 +1783,7 @@ fn app(state: AppState) -> Router {
         .route("/v1/routes/resolve", get(resolve_routes))
         .route("/v1/routes/select", get(select_routes))
         .route("/v1/admin/endpoint-health/observations", post(record_endpoint_health_observation))
+        .route("/v1/admin/routes/probe", post(probe_route_endpoint))
         .route(
             "/v1/routes/resolve/federated",
             get(resolve_routes_federated),
