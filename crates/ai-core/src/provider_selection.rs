@@ -103,7 +103,8 @@ pub fn rank_providers(
 
     // Apply hard eligibility filters before computing relative prices. An
     // ineligible provider must not distort the price score of eligible offers.
-    let eligible: Vec<&ProviderCandidate> = candidates.iter()
+    let eligible: Vec<&ProviderCandidate> = candidates
+        .iter()
         .filter(|candidate| {
             candidate.trust_score >= policy.minimum_trust_score
                 && (policy.minimum_availability_basis_points == 0
@@ -113,7 +114,8 @@ pub fn rank_providers(
                 && (!policy.require_price || candidate.price_microunits.is_some())
         })
         .collect();
-    let cheapest = eligible.iter()
+    let cheapest = eligible
+        .iter()
         .filter_map(|candidate| candidate.price_microunits)
         .min();
 
@@ -167,7 +169,10 @@ pub fn rank_providers(
     }
 
     ranked.sort_by(|left, right| {
-        right.score.total.cmp(&left.score.total)
+        right
+            .score
+            .total
+            .cmp(&left.score.total)
             .then_with(|| left.provider_id.cmp(&right.provider_id))
     });
     Ok(ranked)
@@ -177,7 +182,13 @@ pub fn rank_providers(
 mod tests {
     use super::*;
 
-    fn candidate(id: &str, relevance: u32, trust: u32, availability: u32, price: Option<u64>) -> ProviderCandidate {
+    fn candidate(
+        id: &str,
+        relevance: u32,
+        trust: u32,
+        availability: u32,
+        price: Option<u64>,
+    ) -> ProviderCandidate {
         ProviderCandidate {
             provider_id: id.into(),
             relevance_score: relevance,
@@ -240,14 +251,23 @@ mod tests {
             ..ProviderSelectionPolicy::default()
         };
         assert!(rank_providers(&[], &invalid).is_err());
-        assert!(rank_providers(
-            &[candidate("same", 1_001, 500, 9_000, None)],
-            &ProviderSelectionPolicy::default()
-        ).is_err());
-        assert!(rank_providers(
-            &[candidate("same", 500, 500, 9_000, None), candidate("same", 500, 500, 9_000, None)],
-            &ProviderSelectionPolicy::default()
-        ).is_err());
+        assert!(
+            rank_providers(
+                &[candidate("same", 1_001, 500, 9_000, None)],
+                &ProviderSelectionPolicy::default()
+            )
+            .is_err()
+        );
+        assert!(
+            rank_providers(
+                &[
+                    candidate("same", 500, 500, 9_000, None),
+                    candidate("same", 500, 500, 9_000, None),
+                ],
+                &ProviderSelectionPolicy::default()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -260,9 +280,13 @@ mod tests {
             ..ProviderSelectionPolicy::default()
         };
         let ranked = rank_providers(
-            &[candidate("provider-b", 800, 800, 10_000, None), candidate("provider-a", 800, 800, 10_000, None)],
+            &[
+                candidate("provider-b", 800, 800, 10_000, None),
+                candidate("provider-a", 800, 800, 10_000, None),
+            ],
             &policy,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(ranked[0].provider_id, "provider-a");
         assert_eq!(ranked[0].price_microunits, None);
     }
@@ -275,8 +299,14 @@ mod tests {
             candidate("priced", 900, 900, 10_000, Some(100)),
         ];
         let ranked = rank_providers(&candidates, &policy).unwrap();
-        let unpriced = ranked.iter().find(|item| item.provider_id == "unpriced").unwrap();
-        let priced = ranked.iter().find(|item| item.provider_id == "priced").unwrap();
+        let unpriced = ranked
+            .iter()
+            .find(|item| item.provider_id == "unpriced")
+            .unwrap();
+        let priced = ranked
+            .iter()
+            .find(|item| item.provider_id == "priced")
+            .unwrap();
 
         // Missing optional price removes the price weight and renormalizes
         // the remaining evidence dimensions. The unpriced provider therefore
@@ -288,7 +318,6 @@ mod tests {
         assert_eq!(unpriced.score.price, 0);
         assert_eq!(unpriced.price_microunits, None);
     }
-
 
     #[test]
     fn unknown_endpoint_availability_is_neutral_when_no_minimum_is_required() {
