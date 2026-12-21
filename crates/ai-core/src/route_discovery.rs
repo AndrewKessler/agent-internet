@@ -165,9 +165,7 @@ impl RouteDiscoveryQuery {
 fn tokenize(value: &str) -> Vec<String> {
     value
         .split(|character: char| {
-            !character.is_ascii_alphanumeric()
-                && character != '_'
-                && character != '-'
+            !character.is_ascii_alphanumeric() && character != '_' && character != '-'
         })
         .filter(|term| !term.is_empty())
         .map(str::to_ascii_lowercase)
