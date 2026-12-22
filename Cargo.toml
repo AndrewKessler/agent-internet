@@ -2,7 +2,7 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/ai-core",
+    "crates/ai-core", "crates/ai-sdk",
     "crates/ai-server",
 ]
 

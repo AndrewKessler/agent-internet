@@ -1543,11 +1543,7 @@ mod network_tests {
 
         let signer_c =
             Arc::new(PeerSigningKey::from_secret(&registry, "ed25519", vec![0x64; 32]).unwrap());
-        let mut unavailable_peer = peer_record(
-            "node-c",
-            &signer_c,
-            "https://127.0.0.1:1".into(),
-        );
+        let mut unavailable_peer = peer_record("node-c", &signer_c, "https://127.0.0.1:1".into());
         unavailable_peer.permissions.import_agent_descriptors = true;
 
         let mut peer_a_at_b = peer_record("node-a", &signer_a, "https://localhost:1".into());
@@ -1573,7 +1569,11 @@ mod network_tests {
             MembershipStore::open(&directory.path().join("agent-b-membership.sqlite3")).unwrap(),
         );
         neighbour_store_a
-            .refresh(&[peer_b_at_a.clone(), unavailable_peer.clone()], "node-a", now)
+            .refresh(
+                &[peer_b_at_a.clone(), unavailable_peer.clone()],
+                "node-a",
+                now,
+            )
             .unwrap();
 
         let agent_descriptor_store_b = Arc::new(
@@ -1612,13 +1612,17 @@ mod network_tests {
 
         let imported_agent_store_a = Arc::new(
             ImportedAgentDescriptorStore::open(
-                &directory.path().join("agent-a-imported-descriptors.sqlite3"),
+                &directory
+                    .path()
+                    .join("agent-a-imported-descriptors.sqlite3"),
             )
             .unwrap(),
         );
         let imported_agent_store_b = Arc::new(
             ImportedAgentDescriptorStore::open(
-                &directory.path().join("agent-b-imported-descriptors.sqlite3"),
+                &directory
+                    .path()
+                    .join("agent-b-imported-descriptors.sqlite3"),
             )
             .unwrap(),
         );
@@ -1702,5 +1706,4 @@ mod network_tests {
         assert_eq!(eligible[0].advertiser_peer_id, "node-b");
         eligible[0].signed_descriptor.verify(&registry).unwrap();
     }
-
 }

@@ -1,0 +1,15 @@
+
+[package]
+name = "ai-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rust developer SDK for Agent Internet"
+
+[dependencies]
+ai-core = { path = "../ai-core" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+url = "2"
