@@ -1,7 +1,14 @@
+use ai_core::{
+    agent_descriptor::{
+        AGENT_DESCRIPTOR_VERSION, AgentCapability, AgentDescriptor, AgentInterface,
+        SignedAgentDescriptor,
+    },
+    peer_crypto::{PeerCryptoRegistry, PeerSigningKey},
+};
 use ai_sdk::{AgentInternetClient, AgentInternetError, AgentSearchQuery};
 use axum::{
     Json, Router,
-    extract::Query,
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
@@ -208,6 +215,121 @@ async fn api_errors_preserve_status_and_server_message() {
         }
         other => panic!("expected API error, got: {other:?}"),
     }
+
+    server.abort();
+}
+
+
+fn signed_descriptor_fixture() -> SignedAgentDescriptor {
+    let registry = PeerCryptoRegistry::with_ed25519();
+    let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x42; 32])
+        .expect("create descriptor signing key");
+    let descriptor = AgentDescriptor {
+        protocol_version: AGENT_DESCRIPTOR_VERSION,
+        agent_id: "agent:test:research".into(),
+        name: "Market Research Agent".into(),
+        description: Some("Researches market structure and pricing".into()),
+        capabilities: vec![AgentCapability {
+            name: "research".into(),
+            description: Some("Market research".into()),
+        }],
+        interfaces: vec![AgentInterface {
+            protocol: "mcp".into(),
+            endpoint: "https://agent.example.test/mcp".into(),
+        }],
+        metadata: json!({"environment": "test"}),
+        expires_at: None,
+    };
+
+    SignedAgentDescriptor::sign(descriptor, &signer)
+        .expect("sign descriptor fixture")
+}
+
+async fn publish_descriptor_handler(
+    State(expected): State<Vec<SignedAgentDescriptor>>,
+    Json(received): Json<SignedAgentDescriptor>,
+) -> Json<SignedAgentDescriptor> {
+    assert_eq!(received, expected[0]);
+    Json(received)
+}
+
+async fn get_descriptor_handler(
+    State(expected): State<Vec<SignedAgentDescriptor>>,
+    Path(agent_id): Path<String>,
+) -> Result<Json<SignedAgentDescriptor>, (StatusCode, Json<Value>)> {
+    if expected[0].descriptor.agent_id != agent_id {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "descriptor not found"})),
+        ));
+    }
+    Ok(Json(expected[0].clone()))
+}
+
+async fn discover_handler(
+    State(expected): State<Vec<SignedAgentDescriptor>>,
+) -> Json<Vec<SignedAgentDescriptor>> {
+    Json(expected)
+}
+
+fn descriptor_router(descriptors: Vec<SignedAgentDescriptor>) -> Router {
+    Router::new()
+        .route("/v1/agents/descriptors", post(publish_descriptor_handler))
+        .route(
+            "/v1/agents/descriptors/{agent_id}",
+            get(get_descriptor_handler),
+        )
+        .route("/v1/agents/discover", get(discover_handler))
+        .with_state(descriptors)
+}
+
+#[tokio::test]
+async fn publishes_signed_descriptor_without_exposing_private_key() {
+    let descriptor = signed_descriptor_fixture();
+    let (base_url, server) = start_server(descriptor_router(vec![descriptor.clone()])).await;
+    let client = AgentInternetClient::new(base_url).expect("construct client");
+
+    let published = client
+        .publish_descriptor(&descriptor)
+        .await
+        .expect("publish signed descriptor");
+
+    assert_eq!(published, descriptor);
+    assert_eq!(published.signature_algorithm, "ed25519");
+    assert!(!published.signature.is_empty());
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn retrieves_descriptor_by_agent_id() {
+    let descriptor = signed_descriptor_fixture();
+    let agent_id = descriptor.descriptor.agent_id.clone();
+    let (base_url, server) = start_server(descriptor_router(vec![descriptor.clone()])).await;
+    let client = AgentInternetClient::new(base_url).expect("construct client");
+
+    let retrieved = client
+        .get_descriptor(&agent_id)
+        .await
+        .expect("retrieve descriptor");
+
+    assert_eq!(retrieved, descriptor);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn discovers_descriptors_with_optional_capability_filter() {
+    let descriptor = signed_descriptor_fixture();
+    let (base_url, server) = start_server(descriptor_router(vec![descriptor.clone()])).await;
+    let client = AgentInternetClient::new(base_url).expect("construct client");
+
+    let discovered = client
+        .discover_agents(Some("research"))
+        .await
+        .expect("discover agents");
+
+    assert_eq!(discovered, vec![descriptor]);
 
     server.abort();
 }
