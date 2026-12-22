@@ -116,3 +116,12 @@ def test_federated_response_preserves_partial_and_provenance():
     assert response.partial is True
     assert response.neighbour_errors[0].peer_id == "peer:two"
     assert response.results[0].identity_bound is False
+
+
+
+def test_ml_dsa_65_sign_and_verify():
+    signer = AgentSigningKey.from_seed("ml-dsa-65", bytes([0x42]) * 32)
+    signed = signer.sign(descriptor())
+    assert verify_signed_descriptor(signed)
+    signed.signature = "00"
+    assert not verify_signed_descriptor(signed)
