@@ -268,7 +268,9 @@ async fn get_descriptor_handler(
 
 async fn discover_handler(
     State(expected): State<Vec<SignedAgentDescriptor>>,
+    Query(params): Query<HashMap<String, String>>,
 ) -> Json<Vec<SignedAgentDescriptor>> {
+    assert_eq!(params.get("capability").map(String::as_str), Some("research"));
     Json(expected)
 }
 
