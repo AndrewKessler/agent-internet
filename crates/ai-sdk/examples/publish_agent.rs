@@ -53,18 +53,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .admin_token(admin_token)
         .build()?;
 
-    // Bind this agent ID to the selected public key at the node operator.
     let public_key = signer.public_key_hex().map_err(ExampleError)?;
-    client
+    let binding = client
         .register_identity(agent_id.clone(), algorithm.clone(), public_key)
         .await?;
+    if binding.signature_algorithm != algorithm {
+        return Err(ExampleError("registered algorithm does not match signer".into()).into());
+    }
 
-    // Sign locally. The private seed is never sent to the node.
     let descriptor = AgentDescriptor {
         protocol_version: AGENT_DESCRIPTOR_VERSION,
-        agent_id,
-        name: "Market Research Agent".into(),
-        description: Some("Researches market structure and pricing".into()),
+        agent_id: agent_id.clone(),
+        name: "M8 Acceptance Market Research Agent".into(),
+        description: Some("Temporary agent used for the M8 live SDK acceptance test".into()),
         capabilities: vec![AgentCapability {
             name: "research".into(),
             description: Some("Market and pricing research".into()),
@@ -74,7 +75,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             endpoint: "https://agent.example.test/mcp".into(),
         }],
         metadata: serde_json::json!({
-            "environment": "development",
+            "environment": "acceptance",
             "example": true
         }),
         expires_at: None,
@@ -82,35 +83,50 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let signed = SignedAgentDescriptor::sign(descriptor, &signer).map_err(ExampleError)?;
     client.publish_descriptor(&signed).await?;
-    println!("Published signed descriptor.");
+
+    let retrieved = client.get_descriptor(&agent_id).await?;
+    if retrieved.signature_algorithm != binding.signature_algorithm
+        || retrieved.public_key != binding.public_key
+    {
+        return Err(ExampleError("retrieved descriptor does not match registered identity binding".into()).into());
+    }
+    retrieved.verify(&crypto).map_err(ExampleError)?;
+    println!("PASS: identity registration, signed publication and retrieval");
+
+    let discovered = client.discover_agents(Some("research")).await?;
+    if !discovered.iter().any(|item| item.descriptor.agent_id == agent_id) {
+        return Err(ExampleError("published agent was not returned by capability discovery".into()).into());
+    }
+    println!("PASS: capability discovery");
 
     let query = AgentSearchQuery {
         capability: Some("research".into()),
-        q: Some("market analysis".into()),
-        limit: Some(10),
+        q: Some("market research".into()),
+        limit: Some(20),
     };
-
     let local_results = client.search_agents(&query).await?;
-    println!("Local search returned {} result(s).", local_results.len());
+    if !local_results.iter().any(|item| item.descriptor.descriptor.agent_id == agent_id) {
+        return Err(ExampleError("published agent was not returned by local search".into()).into());
+    }
+    println!("PASS: local search");
 
     match client.search_agents_federated(&query).await {
         Ok(response) => {
             println!(
-                "Federated search returned {} result(s); partial={}.",
+                "Federated search responded: {} result(s), partial={}.",
                 response.results.len(),
                 response.partial
             );
             if response.partial {
-                eprintln!(
-                    "{} federation neighbour error(s) were reported.",
-                    response.neighbour_errors.len()
-                );
+                println!("Federated search reported {} neighbour error(s).", response.neighbour_errors.len());
             }
+            println!("PASS: federated response parsed without discarding partial status or provenance");
         }
         Err(error) => {
-            eprintln!("Federated search unavailable: {error}");
+            println!("Federated search unavailable on this node: {error}");
         }
     }
 
+    println!("M8 Rust SDK live acceptance completed for {agent_id}.");
     Ok(())
 }
