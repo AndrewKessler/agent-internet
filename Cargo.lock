@@ -34,7 +34,9 @@ name = "ai-sdk"
 version = "0.1.0"
 dependencies = [
  "ai-core",
+ "axum",
  "reqwest",
+ "tokio",
  "serde",
  "serde_json",
  "thiserror",
