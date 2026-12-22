@@ -1,13 +1,9 @@
 use ai_sdk::{
-    AgentCapability, AgentDescriptor, AgentInternetClient, AgentInterface, AgentSearchQuery,
-    PeerCryptoRegistry, PeerSigningKey, SignedAgentDescriptor, AGENT_DESCRIPTOR_VERSION,
+    AGENT_DESCRIPTOR_VERSION, AgentCapability, AgentDescriptor, AgentInterface,
+    AgentInternetClient, AgentSearchQuery, PeerCryptoRegistry, PeerSigningKey,
+    SignedAgentDescriptor,
 };
-use std::{
-    env,
-    error::Error,
-    fmt,
-    io,
-};
+use std::{env, error::Error, fmt, io};
 
 #[derive(Debug)]
 struct ExampleError(String);
@@ -51,8 +47,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let seed = decode_hex_seed(&required_env("AGENT_SIGNING_SEED_HEX")?)?;
 
     let crypto = PeerCryptoRegistry::with_builtin_providers();
-    let signer = PeerSigningKey::from_secret(&crypto, &algorithm, seed)
-        .map_err(ExampleError)?;
+    let signer = PeerSigningKey::from_secret(&crypto, &algorithm, seed).map_err(ExampleError)?;
 
     let client = AgentInternetClient::builder(base_url)?
         .admin_token(admin_token)
@@ -85,8 +80,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         expires_at: None,
     };
 
-    let signed =
-        SignedAgentDescriptor::sign(descriptor, &signer).map_err(ExampleError)?;
+    let signed = SignedAgentDescriptor::sign(descriptor, &signer).map_err(ExampleError)?;
     client.publish_descriptor(&signed).await?;
     println!("Published signed descriptor.");
 

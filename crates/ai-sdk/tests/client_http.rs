@@ -22,9 +22,7 @@ async fn start_server(app: Router) -> (String, JoinHandle<()>) {
         .expect("bind test listener");
     let address: SocketAddr = listener.local_addr().expect("read listener address");
     let task = tokio::spawn(async move {
-        axum::serve(listener, app)
-            .await
-            .expect("serve test router");
+        axum::serve(listener, app).await.expect("serve test router");
     });
 
     (format!("http://{address}"), task)
@@ -54,19 +52,21 @@ async fn register_identity_handler(
     )
 }
 
-async fn search_handler(
-    Query(params): Query<HashMap<String, String>>,
-) -> Json<Vec<Value>> {
-    assert_eq!(params.get("capability").map(String::as_str), Some("research"));
+async fn search_handler(Query(params): Query<HashMap<String, String>>) -> Json<Vec<Value>> {
+    assert_eq!(
+        params.get("capability").map(String::as_str),
+        Some("research")
+    );
     assert_eq!(params.get("q").map(String::as_str), Some("market analysis"));
     assert_eq!(params.get("limit").map(String::as_str), Some("10"));
     Json(vec![])
 }
 
-async fn federated_search_handler(
-    Query(params): Query<HashMap<String, String>>,
-) -> Json<Value> {
-    assert_eq!(params.get("capability").map(String::as_str), Some("research"));
+async fn federated_search_handler(Query(params): Query<HashMap<String, String>>) -> Json<Value> {
+    assert_eq!(
+        params.get("capability").map(String::as_str),
+        Some("research")
+    );
     Json(json!({
         "results": [],
         "partial": true,
@@ -93,14 +93,8 @@ fn test_router() -> Router {
             post(register_identity_handler),
         )
         .route("/v1/agents/search", get(search_handler))
-        .route(
-            "/v1/agents/search/federated",
-            get(federated_search_handler),
-        )
-        .route(
-            "/v1/agents/descriptors/{agent_id}",
-            get(not_found_handler),
-        )
+        .route("/v1/agents/search/federated", get(federated_search_handler))
+        .route("/v1/agents/descriptors/{agent_id}", get(not_found_handler))
 }
 
 #[test]
@@ -125,8 +119,7 @@ fn rejects_invalid_base_urls() {
 
 #[tokio::test]
 async fn identity_registration_requires_operator_token() {
-    let client = AgentInternetClient::new("http://127.0.0.1:3000")
-        .expect("construct client");
+    let client = AgentInternetClient::new("http://127.0.0.1:3000").expect("construct client");
 
     let result = client
         .register_identity("agent:test:1", "ml-dsa-65", "aabbcc")
@@ -169,10 +162,7 @@ async fn local_search_encodes_query_parameters() {
         limit: Some(10),
     };
 
-    let results = client
-        .search_agents(&query)
-        .await
-        .expect("search agents");
+    let results = client.search_agents(&query).await.expect("search agents");
 
     assert!(results.is_empty());
     server.abort();
@@ -219,7 +209,6 @@ async fn api_errors_preserve_status_and_server_message() {
     server.abort();
 }
 
-
 fn signed_descriptor_fixture() -> SignedAgentDescriptor {
     let registry = PeerCryptoRegistry::with_ed25519();
     let signer = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x42; 32])
@@ -241,8 +230,7 @@ fn signed_descriptor_fixture() -> SignedAgentDescriptor {
         expires_at: None,
     };
 
-    SignedAgentDescriptor::sign(descriptor, &signer)
-        .expect("sign descriptor fixture")
+    SignedAgentDescriptor::sign(descriptor, &signer).expect("sign descriptor fixture")
 }
 
 async fn publish_descriptor_handler(
@@ -270,7 +258,10 @@ async fn discover_handler(
     State(expected): State<Vec<SignedAgentDescriptor>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Json<Vec<SignedAgentDescriptor>> {
-    assert_eq!(params.get("capability").map(String::as_str), Some("research"));
+    assert_eq!(
+        params.get("capability").map(String::as_str),
+        Some("research")
+    );
     Json(expected)
 }
 
