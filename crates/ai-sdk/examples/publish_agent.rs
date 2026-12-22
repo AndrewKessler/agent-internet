@@ -2,14 +2,31 @@ use ai_sdk::{
     AgentCapability, AgentDescriptor, AgentInternetClient, AgentInterface, AgentSearchQuery,
     PeerCryptoRegistry, PeerSigningKey, SignedAgentDescriptor, AGENT_DESCRIPTOR_VERSION,
 };
-use std::{env, error::Error, io};
+use std::{
+    env,
+    error::Error,
+    fmt,
+    io,
+};
+
+#[derive(Debug)]
+struct ExampleError(String);
+
+impl fmt::Display for ExampleError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl Error for ExampleError {}
 
 fn required_env(name: &str) -> Result<String, Box<dyn Error>> {
-    env::var(name).map_err(|_| io::Error::new(io::ErrorKind::NotFound, format!("missing {name}")).into())
+    env::var(name)
+        .map_err(|_| io::Error::new(io::ErrorKind::NotFound, format!("missing {name}")).into())
 }
 
 fn decode_hex_seed(value: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-    if value.len() != 64 {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "AGENT_SIGNING_SEED_HEX must contain exactly 64 hexadecimal characters",
@@ -18,9 +35,9 @@ fn decode_hex_seed(value: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     }
 
     let mut bytes = Vec::with_capacity(32);
-    for index in (0..value.len()).step_by(2) {
-        let byte = u8::from_str_radix(&value[index..index + 2], 16)?;
-        bytes.push(byte);
+    for pair in value.as_bytes().chunks_exact(2) {
+        let pair = std::str::from_utf8(pair)?;
+        bytes.push(u8::from_str_radix(pair, 16)?);
     }
     Ok(bytes)
 }
@@ -35,15 +52,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let crypto = PeerCryptoRegistry::with_builtin_providers();
     let signer = PeerSigningKey::from_secret(&crypto, &algorithm, seed)
-        .map_err(io::Error::other)?;
+        .map_err(ExampleError)?;
 
     let client = AgentInternetClient::builder(base_url)?
         .admin_token(admin_token)
         .build()?;
 
     // Bind this agent ID to the selected public key at the node operator.
+    let public_key = signer.public_key_hex().map_err(ExampleError)?;
     client
-        .register_identity(&agent_id, &algorithm, signer.public_key_hex().map_err(io::Error::other)?)
+        .register_identity(agent_id.clone(), algorithm.clone(), public_key)
         .await?;
 
     // Sign locally. The private seed is never sent to the node.
@@ -67,8 +85,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         expires_at: None,
     };
 
-    let signed = SignedAgentDescriptor::sign(descriptor, &signer)
-        .map_err(io::Error::other)?;
+    let signed =
+        SignedAgentDescriptor::sign(descriptor, &signer).map_err(ExampleError)?;
     client.publish_descriptor(&signed).await?;
     println!("Published signed descriptor.");
 
