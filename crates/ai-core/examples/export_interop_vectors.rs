@@ -34,9 +34,7 @@ fn descriptor() -> AgentDescriptor {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let output = std::env::args()
-        .nth(1)
-        .ok_or("usage: export_interop_vectors <output.json>")?;
+    let output = std::env::args().nth(1).ok_or("usage: export_interop_vectors <output.json>")?;
     let registry = PeerCryptoRegistry::with_builtin_providers();
     let mut vectors = Vec::new();
 
