@@ -1,7 +1,4 @@
-use ai_core::{
-    agent_descriptor::SignedAgentDescriptor,
-    peer_crypto::PeerCryptoRegistry,
-};
+use ai_core::{agent_descriptor::SignedAgentDescriptor, peer_crypto::PeerCryptoRegistry};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
