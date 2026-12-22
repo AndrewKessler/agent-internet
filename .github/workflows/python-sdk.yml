@@ -25,3 +25,29 @@ jobs:
       - name: Run Python SDK tests
         working-directory: sdks/python
         run: python -m pytest -q
+
+  cross-language-interop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python SDK and test dependencies
+        working-directory: sdks/python
+        run: python -m pip install -e ".[dev]"
+      - name: Generate Rust signatures and canonical descriptor bytes
+        run: cargo run --locked -p ai-core --example export_interop_vectors -- "$RUNNER_TEMP/rust-vectors.json"
+      - name: Verify Rust-generated vectors in Python
+        working-directory: sdks/python
+        env:
+          AI_INTEROP_RUST_VECTORS: ${{ runner.temp }}/rust-vectors.json
+        run: python -m pytest -q tests/test_interop.py
+      - name: Generate Python signatures and canonical descriptor bytes
+        working-directory: sdks/python
+        run: python scripts/export_interop_vectors.py "$RUNNER_TEMP/python-vectors.json"
+      - name: Verify Python-generated vectors in Rust
+        env:
+          AI_INTEROP_PYTHON_VECTORS: ${{ runner.temp }}/python-vectors.json
+        run: cargo test --locked -p ai-core --test python_interop
