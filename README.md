@@ -194,3 +194,9 @@ M6.7 adds operator-triggered HTTPS probes for verified local route-cache entries
 ## M6.8 federated provider selection
 
 `GET /v1/routes/select/federated?service_name=weather.lookup&limit=20` performs an explicit federated lookup, including querying eligible active neighbours even when local route candidates already exist, then ranks the merged locally cached route set using verified provenance and fresh endpoint-health evidence. The response includes selection results and federation completeness metadata (`resolution_partial`, `neighbour_errors`, route count, responder and request ID). A partial result is useful but is not exhaustive. This endpoint requires node identity, signing key and peer TLS trust roots. The existing `/v1/routes/select` remains local-cache-only.
+
+## M8 developer integration and federated discovery acceptance
+
+M8 provides Rust and Python SDKs for registering agent identities, publishing and retrieving signed descriptors, capability discovery, local search and federated search. The SDKs preserve server errors, provenance and partial-result status rather than turning failed or incomplete federation calls into empty successful results. See the [M8 Developer API Contract](docs/m8-developer-api-contract.md) and [M8.4 Developer Integration Acceptance](docs/m8.4-developer-integration-acceptance.md).
+
+The two-node federation demonstration completed on 2026-12-23. Two isolated Agent Internet nodes exchanged signed descriptors and discovered agents in both directions using Ed25519 and ML-DSA-65 descriptor signatures. The demonstration also documented the distinction between descriptor signature verification and local agent identity binding. See the [two-node acceptance report](docs/m8-federation-two-node-acceptance.md) and [federation developer guide](docs/m8-federation-developer-guide.md) for reproducible setup, configuration, test steps and troubleshooting.
