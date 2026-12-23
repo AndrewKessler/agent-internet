@@ -1,7 +1,6 @@
-
 # M8 Developer API Contract
 
-Status: Initial contract
+Status: Accepted for M8 completion
 Milestone: M8 Developer and Integration Layer
 
 ## 1. Purpose
@@ -11,8 +10,6 @@ Define the stable HTTP interface consumed by Agent Internet developer integratio
 The existing ai-server implementation remains the authoritative implementation of registry, identity, descriptor, discovery and routing operations.
 
 SDKs must not independently reimplement federation or trust decisions.
-
-
 
 ## 2. Base URL and Initial Test Node
 
@@ -74,11 +71,13 @@ Authentication: Operator bearer token.
 
 Request:
 
+```json
 {
   "agent_id": "agent:example:123",
   "signature_algorithm": "ml-dsa-65",
   "public_key": "<hex-encoded-public-key>"
 }
+```
 
 Response: AgentIdentityBinding.
 
@@ -146,8 +145,6 @@ Optional query:
 - q
 - limit
 
-Limit defaults to 20 and must be between 1 and 100.
-
 Response: FederatedAgentSearchResponse.
 
 The response includes:
@@ -177,9 +174,11 @@ Private key material must never be included in API requests.
 
 The server returns structured errors:
 
+```json
 {
   "error": "description"
 }
+```
 
 SDKs should preserve:
 - HTTP status
