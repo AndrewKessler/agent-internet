@@ -88,14 +88,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if retrieved.signature_algorithm != binding.signature_algorithm
         || retrieved.public_key != binding.public_key
     {
-        return Err(ExampleError("retrieved descriptor does not match registered identity binding".into()).into());
+        return Err(ExampleError(
+            "retrieved descriptor does not match registered identity binding".into(),
+        )
+        .into());
     }
     retrieved.verify(&crypto).map_err(ExampleError)?;
     println!("PASS: identity registration, signed publication and retrieval");
 
     let discovered = client.discover_agents(Some("research")).await?;
-    if !discovered.iter().any(|item| item.descriptor.agent_id == agent_id) {
-        return Err(ExampleError("published agent was not returned by capability discovery".into()).into());
+    if !discovered
+        .iter()
+        .any(|item| item.descriptor.agent_id == agent_id)
+    {
+        return Err(ExampleError(
+            "published agent was not returned by capability discovery".into(),
+        )
+        .into());
     }
     println!("PASS: capability discovery");
 
@@ -105,7 +114,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         limit: Some(20),
     };
     let local_results = client.search_agents(&query).await?;
-    if !local_results.iter().any(|item| item.descriptor.descriptor.agent_id == agent_id) {
+    if !local_results
+        .iter()
+        .any(|item| item.descriptor.descriptor.agent_id == agent_id)
+    {
         return Err(ExampleError("published agent was not returned by local search".into()).into());
     }
     println!("PASS: local search");
@@ -118,9 +130,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 response.partial
             );
             if response.partial {
-                println!("Federated search reported {} neighbour error(s).", response.neighbour_errors.len());
+                println!(
+                    "Federated search reported {} neighbour error(s).",
+                    response.neighbour_errors.len()
+                );
             }
-            println!("PASS: federated response parsed without discarding partial status or provenance");
+            println!(
+                "PASS: federated response parsed without discarding partial status or provenance"
+            );
         }
         Err(error) => {
             println!("Federated search unavailable on this node: {error}");
