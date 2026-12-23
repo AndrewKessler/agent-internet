@@ -4,7 +4,7 @@ Agent Internet is a discovery and routing layer for autonomous agents and MCP se
 
 ## M8 complete; next milestone: M9 external beta
 
-The M9 delivery plan is documented in [M9 External Beta Plan](docs/m9-external-beta-plan.md). The [M9.1 readiness design](docs/m9.1-external-beta-readiness.md) defines the independent-node topology, secure peer onboarding, certificate and identity requirements, and operator readiness checks.
+The M9 delivery plan is documented in [M9 External Beta Plan](docs/m9-external-beta-plan.md). The [M9.1 readiness design](docs/m9.1-external-beta-readiness.md) and [M9.2 node identity export](docs/m9.2-node-identity-export.md) defines the independent-node topology, secure peer onboarding, certificate and identity requirements, and operator readiness checks.
 
 M8 provides Rust and Python SDKs for registering agent identities, publishing and retrieving signed descriptors, capability discovery, local search and federated search. The SDKs preserve server errors, provenance and partial-result status rather than turning failed or incomplete federation calls into empty successful results. See the [M8 Developer API Contract](docs/m8-developer-api-contract.md) and [M8.4 Developer Integration Acceptance](docs/m8.4-developer-integration-acceptance.md).
 
