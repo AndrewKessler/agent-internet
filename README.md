@@ -2,11 +2,13 @@
 
 Agent Internet is a discovery and routing layer for autonomous agents and MCP services.
 
-## Current milestone: M8 developer integration layer
+## M8 complete; next milestone: M9 external beta
 
 M8 provides Rust and Python SDKs for registering agent identities, publishing and retrieving signed descriptors, capability discovery, local search and federated search. The SDKs preserve server errors, provenance and partial-result status rather than turning failed or incomplete federation calls into empty successful results. See the [M8 Developer API Contract](docs/m8-developer-api-contract.md) and [M8.4 Developer Integration Acceptance](docs/m8.4-developer-integration-acceptance.md).
 
 The two-node federation demonstration completed on 2026-12-23. Two isolated Agent Internet nodes exchanged signed descriptors and discovered agents in both directions using Ed25519 and ML-DSA-65 descriptor signatures. The demonstration also documents the distinction between descriptor signature verification and local agent identity binding. See the [two-node acceptance report](docs/m8-federation-two-node-acceptance.md) and [federation developer guide](docs/m8-federation-developer-guide.md).
+
+M8 is complete. See the [M8 completion report](docs/m8-completion-report.md) for milestone results, CI evidence, live two-node federation acceptance and the remaining limitations. M9 is the next stage: external beta validation with 5–10 independently operated nodes.
 
 ## Previous milestone: M7 federated agent discovery
 
