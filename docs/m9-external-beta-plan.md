@@ -52,7 +52,7 @@ Acceptance:
 
 Make it practical for an external operator to deploy a node and join the beta using the existing peer identity, bootstrap and TLS mechanisms.
 
-Initial implementation: the `ai-node-identity` utility and its operator instructions are documented in [M9.2 Node Identity Export](m9.2-node-identity-export.md). This is one component of M9.2, not completion of the milestone.
+Initial implementation: the `ai-node-identity` utility and its operator instructions are documented in [M9.2 Node Identity Export](m9.2-node-identity-export.md). The [M9.2 Independent Node Onboarding Runbook](m9.2-independent-node-onboarding.md) records the intended Linux deployment, key protection, TLS, reciprocal bootstrap and verification sequence. The runbook remains a draft pending Linux end-to-end validation. These are components of M9.2, not completion of the milestone.
 
 Deliverables:
 - A reproducible deployment path for a fresh supported host.
