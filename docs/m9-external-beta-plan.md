@@ -52,12 +52,14 @@ Acceptance:
 
 Make it practical for an external operator to deploy a node and join the beta using the existing peer identity, bootstrap and TLS mechanisms.
 
+Initial implementation: the `ai-node-identity` utility and its operator instructions are documented in [M9.2 Node Identity Export](m9.2-node-identity-export.md). This is one component of M9.2, not completion of the milestone.
+
 Deliverables:
 - A reproducible deployment path for a fresh supported host.
 - Operator instructions for generating and protecting node signing keys and TLS credentials.
 - A documented public peer listener setup using stable DNS names and matching certificate SANs.
 - A reciprocal peer-pinning and approval procedure.
-- A controlled method for exchanging public identity and endpoint details out of band.
+- A controlled method for exchanging public identity and endpoint details out of band, using the supported node identity export utility.
 - A documented configuration example for descriptor import/export permissions, with route permissions enabled only when required by the test.
 - A verification checklist for health, peer authentication, neighbour eligibility and successful exchange.
 
