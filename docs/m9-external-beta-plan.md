@@ -29,6 +29,8 @@ Discovery does not authorize invocation. A descriptor endpoint is descriptive me
 
 ### M9.1 - External beta specification and readiness
 
+Status: Design baseline documented in [M9.1 External Beta Readiness](m9.1-external-beta-readiness.md). Implementation and operator validation continue in M9.2.
+
 Define the external beta operating model before exposing the existing node to external peer traffic.
 
 Deliverables:
