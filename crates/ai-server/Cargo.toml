@@ -19,6 +19,7 @@ tokio-rustls = { version = "0.26.4", default-features = false, features = ["aws_
 url = "2"
 webpki-roots = "1"
 uuid = { version = "1", features = ["serde"] }
+zeroize = "1"
 
 [dev-dependencies]
 ed25519-dalek = "2"
