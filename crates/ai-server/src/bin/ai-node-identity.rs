@@ -47,8 +47,7 @@ fn export_identity(
 
 fn run() -> Result<(), String> {
     let node_id = env::var("NODE_ID").map_err(|_| "NODE_ID is required".to_string())?;
-    let algorithm = env::var("NODE_SIGNATURE_ALGORITHM")
-        .unwrap_or_else(|_| "ed25519".to_string());
+    let algorithm = env::var("NODE_SIGNATURE_ALGORITHM").unwrap_or_else(|_| "ed25519".to_string());
     let key_path = env::var("NODE_PRIVATE_KEY_PATH")
         .map_err(|_| "NODE_PRIVATE_KEY_PATH is required".to_string())?;
 
@@ -79,12 +78,7 @@ mod tests {
         let mut file = fs::File::create(&key_path).unwrap();
         writeln!(file, "{}", hex::encode([0x42; 32])).unwrap();
 
-        let identity = export_identity(
-            "node-test",
-            "ed25519",
-            key_path.to_str().unwrap(),
-        )
-        .unwrap();
+        let identity = export_identity("node-test", "ed25519", key_path.to_str().unwrap()).unwrap();
 
         let registry = PeerCryptoRegistry::with_ed25519();
         let expected = PeerSigningKey::from_secret(&registry, "ed25519", vec![0x42; 32])
@@ -109,12 +103,7 @@ mod tests {
         let key_path = directory.path().join("node-key.hex");
         fs::write(&key_path, hex::encode([0x24; 32])).unwrap();
 
-        let identity = export_identity(
-            "node-pq",
-            "ml-dsa-65",
-            key_path.to_str().unwrap(),
-        )
-        .unwrap();
+        let identity = export_identity("node-pq", "ml-dsa-65", key_path.to_str().unwrap()).unwrap();
 
         assert_eq!(identity.signature_algorithm, "ml-dsa-65");
         assert_eq!(hex::decode(identity.public_key).unwrap().len(), 1952);
