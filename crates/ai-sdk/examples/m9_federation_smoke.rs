@@ -7,8 +7,8 @@
 //! descriptor published by the other side.
 
 use ai_sdk::{
-    AGENT_DESCRIPTOR_VERSION, AgentCapability, AgentDescriptor, AgentInternetClient,
-    AgentInterface, AgentSearchQuery, PeerCryptoRegistry, PeerSigningKey,
+    AGENT_DESCRIPTOR_VERSION, AgentCapability, AgentDescriptor, AgentInterface,
+    AgentInternetClient, AgentSearchQuery, PeerCryptoRegistry, PeerSigningKey,
     SignedAgentDescriptor,
 };
 use std::{
@@ -72,12 +72,7 @@ async fn publish_probe(
             "environment": "local-acceptance",
             "test": "m9-two-node-federation"
         }),
-        expires_at: Some(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)?
-                .as_secs()
-                + 1800,
-        ),
+        expires_at: Some(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 1800),
     };
 
     let signed = SignedAgentDescriptor::sign(descriptor, signer)?;
