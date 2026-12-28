@@ -221,3 +221,36 @@ cargo run -p ai-sdk --example publish_agent
 
 Use a disposable development node and test key for this example. Do not put
 production private-key material in a shell history or environment variable.
+
+## Two-node M9 federation smoke test
+
+The repository also includes
+[`examples/m9_federation_smoke.rs`](examples/m9_federation_smoke.rs).
+It registers one disposable probe identity on each of two nodes, publishes
+signed descriptors, and checks that each node discovers the other node's
+descriptor through an authenticated federation neighbour. It checks remote
+provenance and signature verification, and fails if either search is partial
+or the expected remote descriptor is not found.
+
+Run it only against disposable development nodes. Configure these environment
+variables in the shell running Cargo:
+
+- `NODE_A_URL` and `NODE_B_URL`: the two node API base URLs.
+- `NODE_A_ADMIN_TOKEN` and `NODE_B_ADMIN_TOKEN`: each node's operator token.
+- `AGENT_SIGNING_SEED_HEX`: a fresh 32-byte test seed encoded as 64 hex characters.
+
+For the local two-node WSL validation setup, the URLs are
+`http://127.0.0.1:3001` and `http://127.0.0.1:3002`. Do not use production
+tokens or signing keys. The example stores no secret in the repository.
+
+Run from the workspace root:
+
+```bash
+cargo run --locked -p ai-sdk --example m9_federation_smoke
+```
+
+A successful run ends with
+`M9 PASS: bidirectional agent descriptor federation verified.`
+This is a two-node local integration check, not evidence of an external
+multi-operator beta by itself.
+
