@@ -1,6 +1,6 @@
 # M9: External beta plan
 
-Status: Planning baseline
+Status: Local two-node validation recorded; external beta acceptance pending
 Milestone: M9 External Beta
 Branch: `feature/m9-external-beta`
 Programme phase: Phase 1 - Complete Agent Internet
