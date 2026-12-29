@@ -254,3 +254,24 @@ A successful run ends with
 This is a two-node local integration check, not evidence of an external
 multi-operator beta by itself.
 
+## M9 local validation record
+
+Validated on the two-node WSL2 development setup:
+
+- Both node health endpoints returned `status: ok`.
+- The smoke test registered and published a probe descriptor on each node.
+- Node A discovered Node B's probe descriptor with signature verification
+  successful and advertiser peer ID `wsl-validation-node-b`.
+- Node B discovered Node A's probe descriptor with signature verification
+  successful and advertiser peer ID `wsl-validation-node`.
+- Node B was restarted; its service returned to `active` and its health
+  endpoint returned `status: ok`.
+- The bidirectional smoke test passed again after the restart.
+- Read-only neighbour database inspection showed reciprocal active peer records
+  on both nodes, zero consecutive failures, and no recorded last error.
+
+These results demonstrate successful two-node local federation and recovery
+after a peer restart. The smoke test republishes its probe descriptors on each
+run, so descriptor-store persistence across restart has not yet been verified.
+The setup uses two nodes on one WSL2 host and does not establish independent
+operator or external-host beta readiness.
