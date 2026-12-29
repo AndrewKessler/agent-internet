@@ -52,7 +52,7 @@ Acceptance:
 
 Make it practical for an external operator to deploy a node and join the beta using the existing peer identity, bootstrap and TLS mechanisms.
 
-Initial implementation: the `ai-node-identity` utility and its operator instructions are documented in [M9.2 Node Identity Export](m9.2-node-identity-export.md). The [M9.2 Independent Node Onboarding Runbook](m9.2-independent-node-onboarding.md) records the intended Linux deployment, key protection, TLS, reciprocal bootstrap and verification sequence. The runbook remains a draft pending Linux end-to-end validation. These are components of M9.2, not completion of the milestone.
+Initial implementation: the `ai-node-identity` utility and its operator instructions are documented in [M9.2 Node Identity Export](m9.2-node-identity-export.md). The [M9.2 Independent Node Onboarding Runbook](m9.2-independent-node-onboarding.md) records the intended Linux deployment, key protection, TLS, reciprocal bootstrap and verification sequence. A two-node WSL2 validation has now exercised the Linux service configuration, authenticated peer federation, reciprocal neighbour health, service restart and imported-descriptor database persistence. This is useful local integration evidence, but it is not a fresh-host Ubuntu 24.04 run-through by an independent operator. M9.2 external onboarding acceptance remains open.
 
 Deliverables:
 - A reproducible deployment path for a fresh supported host.
@@ -108,6 +108,28 @@ Acceptance:
 - M9 criteria are either passed or explicitly waived with rationale.
 - The beta's operating limits are documented.
 - The programme can make an evidence-based decision on Phase 1 completion.
+
+### M9.2 local validation evidence (2026-12-29)
+
+The two-node WSL2 validation used separate Agent Internet service accounts,
+databases, node signing identities and TLS credentials on one development host.
+Both nodes established authenticated peer federation and exchanged signed agent
+descriptors bidirectionally. Federated search reported the expected remote
+advertiser provenance and successful descriptor signature verification.
+
+Both nodes showed reciprocal active neighbour records with zero consecutive
+failures and no recorded last error. Each service was restarted independently
+and returned healthy. Read-only SQLite checks before and after the restarts
+showed that each node retained the descriptor imported from its peer with the
+original advertiser ID and timestamps. The persistence checks did not republish
+the descriptors. The test descriptors had expired by the final database check,
+so the result proves durable row persistence, not post-expiry discovery
+eligibility.
+
+This validates a local two-node Linux federation and persistence path. It does
+not validate the complete fresh-host Ubuntu 24.04 onboarding runbook, public
+DNS and firewall reachability, independent operator setup, or external
+multi-operator beta acceptance. Those remain explicit M9.2/M9.3 work.
 
 ## 4. Beta operating principles
 
