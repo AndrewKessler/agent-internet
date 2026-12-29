@@ -264,14 +264,22 @@ Validated on the two-node WSL2 development setup:
   successful and advertiser peer ID `wsl-validation-node-b`.
 - Node B discovered Node A's probe descriptor with signature verification
   successful and advertiser peer ID `wsl-validation-node`.
-- Node B was restarted; its service returned to `active` and its health
-  endpoint returned `status: ok`.
-- The bidirectional smoke test passed again after the restart.
+- The bidirectional smoke test passed again after Node B was restarted.
 - Read-only neighbour database inspection showed reciprocal active peer records
   on both nodes, zero consecutive failures, and no recorded last error.
+- Node B was restarted and its imported descriptor row remained in its SQLite
+  database with the original advertiser peer ID and timestamps.
+- Node A was then restarted and its imported descriptor row also remained in
+  its SQLite database with the original advertiser peer ID and timestamps.
+- Both services returned to `active` and their health endpoints returned
+  `status: ok` after their respective restarts.
 
-These results demonstrate successful two-node local federation and recovery
-after a peer restart. The smoke test republishes its probe descriptors on each
-run, so descriptor-store persistence across restart has not yet been verified.
-The setup uses two nodes on one WSL2 host and does not establish independent
-operator or external-host beta readiness.
+The restart persistence checks queried the databases directly without
+republishing descriptors. They demonstrate durable imported-descriptor storage
+across independent service-process restarts on both nodes. The test records
+had expired by the time the final checks were performed, so this result does
+not establish that expired descriptors remain eligible for discovery.
+
+These results demonstrate successful two-node local federation, peer recovery,
+and descriptor-store persistence. The setup uses two nodes on one WSL2 host
+and does not establish independent-operator or external-host beta readiness.
